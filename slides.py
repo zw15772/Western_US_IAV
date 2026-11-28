@@ -151,15 +151,14 @@ class Figure1(Slide_figure):
         tab = pd.read_csv(self.area_csv)
         tab = tab[(tab['group'] == 'All') & (tab['year'] >= self.years[0]) & (tab['year'] <= self.years[-1])]
         reg = T.load_df(self.regions_dff)
-        tr = self.spei_trend(reg)
         rows = []
+        ## 2026-11-28 (3rd): same layout as Figure2: a SPEI time series, c wet / dry area below it, b dSPEI12 map over
+        ##   the full height on the right; no trend map (spei_trend kept, not drawn)
         with plt.rc_context(self.font):
-            fig = plt.figure(figsize=self.figsize)
-            outer = fig.add_gridspec(1, 2, width_ratios=self.width_ratios, wspace=0.45)
-            left = outer[0].subgridspec(2, 1, hspace=0.6)
-            right = outer[1].subgridspec(2, 1, hspace=0.4)
+            fig = plt.figure(figsize=(14.5, self.figsize[1]))
+            gsp = fig.add_gridspec(2, 2, width_ratios=[1, 1.2], height_ratios=[1.5, 1], wspace=0.34, hspace=0.6)
             ## a: SPEI time series
-            ax = fig.add_subplot(left[0])
+            ax = fig.add_subplot(gsp[0, 0])
             for sc in self.scales:
                 d = tab[tab['scale'] == sc].set_index('year').sort_index()['mean_SPEI']
                 if d.empty:
@@ -180,7 +179,7 @@ class Figure1(Slide_figure):
             ax.spines[['top', 'right']].set_visible(False)
             self.letter(ax, 'a', n_lines=0)
             ## c: wet / dry area
-            ax = fig.add_subplot(left[1], sharex=ax)
+            ax = fig.add_subplot(gsp[1, 0], sharex=ax)
             d = tab[tab['scale'] == self.main_scale].set_index('year').sort_index()
             for col, color in self.wet_classes:
                 ax.bar(d.index, d[col], width=0.8, color=color)
@@ -196,20 +195,14 @@ class Figure1(Slide_figure):
             ax.text(0.01, 0.05, 'dry', transform=ax.transAxes, ha='left', va='bottom', color='#7F1D1D', fontsize=19)
             ax.spines[['top', 'right']].set_visible(False)
             self.letter(ax, 'c')
-            ## d: dSPEI12 map (2026-11-28: trend on top, delta below)
-            ax = fig.add_subplot(right[1], projection=ccrs.PlateCarree())
+            ## b: dSPEI12 map, full height (2026-11-28, 3rd)
+            ax = fig.add_subplot(gsp[:, 1], projection=ccrs.PlateCarree())
             bounds = np.arange(-2, 2.01, 0.25)
             im = ax.imshow(self.pix_map(reg, 'dSPEI'), cmap='RdBu', norm=BoundaryNorm(bounds, 256, extend='both'),
                            extent=self.extent, transform=ccrs.PlateCarree(), interpolation='nearest')
-            self.map_axes(ax, f'Δ{self.main_scale} (2000-24 − 1982-99)', 'd')
-            self.colorbar(fig, im, ax, [-2, -1, 0, 1, 2])
-            ## b: SPEI12 trend map
-            ax = fig.add_subplot(right[0], projection=ccrs.PlateCarree())
-            bounds = np.arange(-0.8, 0.81, 0.1)
-            im = ax.imshow(self.pix_map(tr, 'trend'), cmap='RdBu', norm=BoundaryNorm(bounds, 256, extend='both'),
-                           extent=self.extent, transform=ccrs.PlateCarree(), interpolation='nearest')
-            self.map_axes(ax, f'{self.main_scale} trend 1982-2024 (/decade)', 'b')
-            self.colorbar(fig, im, ax, [-0.8, -0.4, 0, 0.4, 0.8])
+            self.map_axes(ax, f'Δ{self.main_scale} (2000-24 − 1982-99)', 'b')
+            cb = fig.colorbar(im, ax=ax, shrink=0.72, ticks=[-2, -1, 0, 1, 2], extend='both', pad=0.03)
+            cb.ax.tick_params(labelsize=self.map_fs)
             self.save('Slide_Figure1', rows)
 
 
@@ -234,16 +227,16 @@ class Figure2(Slide_figure):
             yrs = np.arange(y0, y1 + 1)
             lai[name] = pd.Series(obj.wmean(df, 'growing_LAI_rel', yrs), index=yrs)
             if name == 'SNU':
-                lai_tr = self.lai_trend(df, yrs)
+                lai_d = self.lai_delta(df, yrs)   ## 2026-11-28 (2nd): delta maps instead of trend maps
         vod = pd.read_csv(self.vod_csv).set_index('year')['mean']
-        vmap, vedge = self.vod_trend_map()
+        ## 2026-11-28 (3rd): LAI is the main figure (a time series, b dLAI map over the full height); VOD only as a
+        ##   small supporting curve below the LAI (c); no VOD map
         with plt.rc_context(self.font):
-            fig = plt.figure(figsize=self.figsize)
-            outer = fig.add_gridspec(1, 2, width_ratios=self.width_ratios, wspace=0.45)
-            left = outer[0].subgridspec(2, 1, hspace=0.95)
-            right = outer[1].subgridspec(2, 1, hspace=0.4)
+            fig = plt.figure(figsize=(14.5, self.figsize[1]))   ## wider: room for the VOD trend text left of the map
+            gsp = fig.add_gridspec(2, 2, width_ratios=[1, 1.2], height_ratios=[2, 1], wspace=0.34,
+                                   hspace=0.75)   ## right column wide enough for the map to fill the height
             ## a: LAI
-            ax = fig.add_subplot(left[0])
+            ax = fig.add_subplot(gsp[0, 0])
             ax.plot(lai['GIMMS'].index, lai['GIMMS'].values, color=self.colors['GIMMS'], lw=2.4)
             ax.plot(lai['SNU'].index, lai['SNU'].values, color=self.colors['SNU'], lw=3)
             self.trend_lines(ax, lai['GIMMS'], self.colors['GIMMS'], rows, 'GIMMS', k=0)
@@ -254,32 +247,25 @@ class Figure2(Slide_figure):
             ax.set_ylabel('LAI (%)')
             ax.spines[['top', 'right']].set_visible(False)
             self.letter(ax, 'a', n_lines=1)
-            ## c: VOD
-            ax = fig.add_subplot(left[1], sharex=ax)
+            ## c: VOD (supporting, small)
+            ax = fig.add_subplot(gsp[1, 0], sharex=ax)
             ax.plot(vod.index, vod.values, color=self.colors['VOD CXKu'], lw=3)
             self.trend_lines(ax, vod, self.colors['VOD CXKu'], rows, 'VOD CXKu', show_name=False)
             ax.axhline(0, color='grey', lw=0.8)
             ax.axvline(self.split, color='grey', lw=1.2, ls=':')
-            ax.set_ylabel('VOD (%)')
+            ax.set_ylabel('VOD (%)', fontsize=17)   ## small panel: shorter label, clear of the letter c
             ax.spines[['top', 'right']].set_visible(False)
             self.letter(ax, 'c', n_lines=0)
-            ## b: LAI trend map
-            ax = fig.add_subplot(right[0], projection=ccrs.PlateCarree())
-            bounds = np.arange(-10, 10.1, 2)
-            im = ax.imshow(self.pix_map(lai_tr, 'trend'), cmap='RdBu', norm=BoundaryNorm(bounds, 256, extend='both'),
+            ## b: dLAI map (2026-11-28, 2nd; was the LAI trend map), full height
+            ax = fig.add_subplot(gsp[:, 1], projection=ccrs.PlateCarree())
+            bounds = np.arange(-20, 20.1, 4)
+            im = ax.imshow(self.pix_map(lai_d, 'delta'), cmap='RdBu', norm=BoundaryNorm(bounds, 256, extend='both'),
                            extent=self.extent, transform=ccrs.PlateCarree(), interpolation='nearest')
-            self.map_axes(ax, 'LAI trend 1982-2024 (%/decade)', 'b')
-            self.colorbar(fig, im, ax, [-10, -5, 0, 5, 10])
-            ## d: VOD trend map (0.25 deg)
-            ax = fig.add_subplot(right[1], projection=ccrs.PlateCarree())
-            bounds = np.arange(-10, 10.1, 2)
-            im = ax.pcolormesh(vedge[0], vedge[1], vmap, cmap='RdBu', norm=BoundaryNorm(bounds, 256, extend='both'),
-                               transform=ccrs.PlateCarree())
-            self.map_axes(ax, f'VOD trend 1988-{int(vod.index.max())} (%/decade)', 'd')
-            self.colorbar(fig, im, ax, [-10, -5, 0, 5, 10])
+            self.map_axes(ax, 'ΔLAI (2000-24 − 1982-99, %)', 'b')
+            cb = fig.colorbar(im, ax=ax, shrink=0.72, ticks=[-20, -10, 0, 10, 20], extend='both', pad=0.03)
+            cb.ax.tick_params(labelsize=self.map_fs)   ## shorter bar: the map does not fill the full height
             self.save('Slide_Figure2', rows)
-        print('LAI trend median (%/decade):', round(np.nanmedian(lai_tr['trend']), 2),
-              '| VOD trend median (cells):', round(np.nanmedian(vmap), 2))
+        print('dLAI median (%):', round(np.nanmedian(lai_d['delta']), 2))
 
     def slope(self, arr, yrs, min_frac=0.8):
         ## OLS slope per decade of every row (NaN allowed; >= min_frac of the years needed)
@@ -299,6 +285,41 @@ class Figure2(Slide_figure):
         tr = np.full(len(v), np.nan)
         tr[ok] = (v[ok] - v[ok].mean(axis=1)[:, None]) @ x / np.sum(x ** 2) * 10
         return pd.DataFrame({'trend': tr}, index=arr.index)
+
+    def lai_delta(self, df, yrs):
+        ## 2026-11-28: per pixel mean 2000-2024 - mean 1982-1999 of the GS LAI (% of the pixel mean)
+        arr = df.pivot_table(index='pix', columns='year', values='growing_LAI_rel').reindex(columns=yrs)
+        v = arr.values
+        ok = np.isfinite(v).all(axis=1)
+        d = np.full(len(v), np.nan)
+        d[ok] = v[ok][:, yrs >= self.split].mean(axis=1) - v[ok][:, yrs < self.split].mean(axis=1)
+        return pd.DataFrame({'delta': d}, index=arr.index)
+
+    def vod_delta_map(self, min_pre=10, min_post_frac=0.8):
+        ## 2026-11-28: VOD change per 0.25 deg cell, mean 2000-end - mean 1988-1999, % of the cell mean;
+        ##   >= min_pre pre years and >= min_post_frac of the post years
+        vod = pd.read_csv(self.vod_cell_csv)
+        look = pd.read_csv(self.vod_lookup)[['r', 'c', 'lat', 'lon']]
+        ycols = [c for c in vod.columns if c.isdigit()]
+        yrs = np.array([int(c) for c in ycols])
+        v = vod[ycols].values.astype(float)
+        pre = (yrs >= self.vod_pre[0]) & (yrs <= self.vod_pre[1])
+        post = yrs >= self.split
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore', category=RuntimeWarning)
+            v = (v / np.nanmean(v, axis=1)[:, None] - 1) * 100
+            ok = (np.isfinite(v[:, pre]).sum(axis=1) >= min_pre) & \
+                 (np.isfinite(v[:, post]).sum(axis=1) >= min_post_frac * post.sum())
+            vod['delta'] = np.where(ok, np.nanmean(v[:, post], axis=1) - np.nanmean(v[:, pre], axis=1), np.nan)
+        cell = look.merge(vod[['r', 'c', 'delta']], on=['r', 'c'])
+        lon_e = np.arange(-125, -102 + 0.001, 0.25)
+        lat_e = np.arange(25.5, 49 + 0.001, 0.25)
+        grid = np.full((len(lat_e) - 1, len(lon_e) - 1), np.nan)
+        i = np.floor((cell['lat'].values - 25.5) / 0.25).astype(int)
+        j = np.floor((cell['lon'].values + 125) / 0.25).astype(int)
+        ok = (i >= 0) & (i < grid.shape[0]) & (j >= 0) & (j < grid.shape[1])
+        grid[i[ok], j[ok]] = cell['delta'].values[ok]
+        return grid, (lon_e, lat_e)
 
     def vod_trend_map(self):
         ## VOD trend per 0.25 deg cell, 1988-end, % of the cell mean per decade
@@ -451,9 +472,9 @@ class Figure3(Slide_figure):
 
 
 def main():
-    # Figure1().run()
-    # Figure2().run()
-    Figure3().run()   ## 2026-11-28
+    Figure1().run()   ## 2026-11-28 (3rd): a SPEI, b dSPEI12 map (large), c wet / dry area; no trend map
+    # Figure2().run()   ## 2026-11-28 (3rd): a LAI, b dLAI map (large), c VOD curve (small) (done)
+    # Figure3().run()   ## 2026-11-28 (done)
 
 
 if __name__ == '__main__':

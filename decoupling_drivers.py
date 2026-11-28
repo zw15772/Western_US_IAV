@@ -828,9 +828,94 @@ class RF_tuning_by_group(Decoupling_drivers_selected):
         print(tab.round(3).to_string())
 
 
+class Decoupling_drivers_best(Decoupling_drivers_selected):
+    ## 2026-11-28: RF on the main decoupling classes (decoupling_regions.Decoupling_regions_best: best SPEI scale,
+    ##   dry after 2000 = definition C: mean SPEI 2000-2024 < -0.5 and SPEI lower than 1982-1999, Welch p < 0.05)
+    ## pixels: decoupled + resistant + coupled of decoupling_regions_best.df (no 'no response', no 'not dry')
+    ## drivers: the 13 of the main set + SPEI_trend = OLS slope of the best-scale GS SPEI on year 2000-2024 (per decade):
+    ##   is the drought still intensifying after the step of 2000?
+    ## targets (same drivers, same pixels):
+    ##   main    dLAI (% of mean), as before
+    ##   main_t  Welch t of the GS LAI 2000-2024 vs 1982-1999 (size of the change relative to its year-to-year noise;
+    ##           the same test that defines the classes)
+    ## RF tuned as Decoupling_drivers_selected (min_samples_leaf 1, max_features 0.6); model B decoupled vs coupled
+    ## output : {R2}\03_response\decoupling_drivers\selected\best_scale\  (file names *_best)
+    ##   decoupling_drivers_best.df   driver cache of the best-scale pixels (built once; delete to rebuild)
+    def __init__(self):
+        super().__init__()
+        self.regions_dff = self.result2w + rf'03_response\decoupling_regions\best_scale\decoupling_regions_best.df'
+        self.drivers_dff = self.outdir + rf'best_scale\decoupling_drivers_best.df'
+        self.outdir = self.outdir + rf'best_scale\\'
+        T.mk_dir(self.outdir, force=True)
+        self.scale = 'best'   ## used in the output file names
+        main = self.set_dic['main'] + ['SPEI_trend']
+        self.set_dic = {'main': main, 'main_t': main}
+        self.run_sets = ['main', 'main_t']
+        self.targets = {'main': 'dLAI', 'main_t': 'dLAI_t'}
+        self.group_dic['SPEI_trend'] = 'drought change'
+        self.label_dic['SPEI_trend'] = 'SPEI trend 2000-2024 (/decade)'
+        self.n_shap = 4000   ## 2026-11-28: SHAP sample 1500 -> 4000 pixels (more stable importance; slower)
+
+    def run(self):
+        if not os.path.isfile(self.drivers_dff):
+            self.build_drivers()
+        df = T.load_df(self.drivers_dff)
+        if 'dP_GS' not in df.columns:
+            df = self.add_gs_precip(df)
+        if 'AWC' not in df.columns:
+            df['AWC'] = T.load_df(self.soil_dff)['AWC_0_100'].reindex(df.index).values
+            print('AWC added | NaN:', int(df['AWC'].isna().sum()))
+            T.save_df(df, self.drivers_dff)
+        if 'SPEI_trend' not in df.columns or 'dLAI_t' not in df.columns:
+            df = self.add_trend_t(df)
+        df = df[df['class'].isin(self.dry_classes)]
+        feats_all = self.set_dic['main']
+        self.class_means(df, feats_all + ['dLAI_t'])
+        self.driver_corr(df, feats_all)
+        skill, groups = [], []
+        for name in self.run_sets:
+            feats = self.set_dic[name]
+            d = df.copy()
+            d['dLAI'] = d[self.targets[name]].values   ## the models read the column dLAI
+            d = self.complete(d, feats, name)
+            res, sk = self.model_A(d, feats, name)
+            skill.append(sk + [self.model_B(d, feats, name) if name == 'main' else np.nan])   ## B does not use the target
+            g = res.groupby('kind')['SHAP_%'].sum()
+            groups += [[name, k, g.get(k, np.nan)] for k in self.kind_colors]
+        skill = pd.DataFrame(skill, columns=['set', 'n_pix', 'R2_block_cv', 'R2_random_cv', 'R2_train', 'AUC_B_block_cv'])
+        skill['target'] = [self.targets[n] for n in self.run_sets]
+        skill.to_csv(self.outdir + f'decoupling_RF_skill_{self.scale}.csv', index=False)
+        groups = pd.DataFrame(groups, columns=['set', 'group', 'SHAP_%']).pivot(index='group', columns='set',
+                                                                                 values='SHAP_%')
+        groups.to_csv(self.outdir + f'decoupling_RF_groups_{self.scale}.csv')
+        print(skill.round(3).to_string())
+        print(groups.round(1).to_string())
+
+    def add_trend_t(self, df):
+        ## SPEI_trend (best-scale GS SPEI, OLS 2000-2024, per decade) and dLAI_t (Welch t, GS LAI % of mean)
+        info, lai, spei = Decoupling_regions_best().load_best()
+        keep = info.index.isin(df.index)
+        info, lai, spei = info[keep], lai[keep], spei[keep]
+        pre, post = self.years < self.split, self.years >= self.split
+        yrs = self.years[post].astype(float)
+        x = yrs - yrs.mean()
+        v = spei[:, post]
+        b = (v - v.mean(axis=1)[:, None]) @ x / np.sum(x ** 2)
+        tr = pd.Series(b * 10, index=info.index)
+        t = pd.Series(stats.ttest_ind(lai[:, post], lai[:, pre], axis=1, equal_var=False).statistic, index=info.index)
+        df['SPEI_trend'] = tr.reindex(df.index).values
+        df['dLAI_t'] = t.reindex(df.index).values
+        for c in ['SPEI_trend', 'dLAI_t']:
+            print(c, '| median:', np.round(np.nanmedian(df[c].values), 3), '| NaN:', int(np.isnan(df[c].values).sum()))
+        print('r(dLAI, dLAI_t) =', np.round(pd.Series(df['dLAI'].values).corr(pd.Series(df['dLAI_t'].values)), 3))
+        T.save_df(df, self.drivers_dff)
+        return df
+
+
 def main():
     # Decoupling_drivers().run()
-    Decoupling_drivers_selected().run()   ## 2026-11-28: tuned RF, main set with LAI_pre
+    # Decoupling_drivers_selected().run()   ## 2026-11-28: tuned RF, main set with LAI_pre (checks done)
+    Decoupling_drivers_best().run()   ## 2026-11-28: best-scale classes (definition C), + SPEI_trend, targets dLAI / t
     # LAI_pre_split_check().run()   ## 2026-11-28, SI (done)
     # RF_tuning_by_group().run()   ## 2026-11-28 (done)
 
