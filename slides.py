@@ -12,6 +12,12 @@
 ##   b  map of the SNU LAI trend 1982-2024 (% of the pixel mean per decade, OLS)       <- GS_SNU{WIN}.df (2026-11-28: was dLAI)
 ##   c  GS VOD CXKu, % of each cell's mean, 1988-2021                                  <- Fig_VOD_ts_all.csv
 ##   d  map of the VOD trend 1988-end (% of the cell mean per decade, OLS, 0.25 deg)    <- VOD_GS_by_year.csv (was dVOD)
+## Figure3  best SPEI scale for LAI (2026-11-28), 1982-2024, per pixel: GS LAI (SNU, % of mean) and GS SPEI03 / 06 / 12 /
+##   24 / 36 / 48, both linearly detrended; Pearson r with each scale; best scale = scale with the largest r (pixels
+##   whose r is <= 0 at every scale: 'no positive r')
+##   a  map of the best scale;  b  map of the largest r;  c  area % of each best scale per vegetation group (Forest,
+##   Shrub, Grass annual, Grass perennial, Savanna);  d  the same per decoupling class (decoupled, resistant, coupled)
+##   per pixel table (for the best-scale decoupling in the SI): {R2}\03_response\best_scale\best_scale_LAI_detrended.df
 ## no NEE; trend text above the panel, no unit line (slopes per decade; LAI and VOD in % per decade) (2026-11-28)
 ## output : Result2_snuwin\00_overview\slides\  Slide_Figure1.png / .pdf, Slide_Figure2.png / .pdf, *_trends.csv
 from Time_series_plotting import *
@@ -315,9 +321,139 @@ class Figure2(Slide_figure):
         grid[i[ok], j[ok]] = cell['trend'].values[ok]
         return grid, (lon_e, lat_e)
 
+
+class Figure3(Slide_figure):
+    ## best SPEI scale for the detrended GS LAI, 1982-2024
+    def __init__(self):
+        super().__init__()
+        self.spei_dff = result_root + rf'\Dataframe\SPEI_long_term\SPEI_GS_1958_2024{WIN}.df'
+        self.scales = ['SPEI03', 'SPEI06', 'SPEI12', 'SPEI24', 'SPEI36', 'SPEI48']
+        self.scale_colors = ['#FDE725', '#7AD151', '#22A884', '#2A788E', '#414487', '#440154']
+        self.none_color = '#D9D9D9'
+        self.groups5 = ['Forest', 'Shrub', 'Grass annual', 'Grass perennial', 'Savanna']
+        self.classes = ['decoupled', 'resistant', 'coupled']
+        self.table_dir = self.result2w + rf'03_response\best_scale\\'
+        T.mk_dir(self.table_dir, force=True)
+
+    def detrend(self, v, yrs):
+        x = yrs - yrs.mean()
+        b = (v - v.mean(axis=1)[:, None]) @ x / np.sum(x ** 2)
+        return v - v.mean(axis=1)[:, None] - b[:, None] * x[None, :]
+
+    def best_scale(self):
+        df = self.load()
+        info = df.groupby('pix')[['lon', 'lat', 'area_weight', 'landcover_type']].first()
+        m7 = self.group_masks(info)
+        info['group5'] = ''
+        for g, m in [('Forest', m7['Forest']), ('Shrub', m7['Shrub annual'] | m7['Shrub perennial']),
+                     ('Grass annual', m7['Grass annual']), ('Grass perennial', m7['Grass perennial']),
+                     ('Savanna', m7['Savanna'])]:
+            info.loc[m, 'group5'] = g
+        lai = df.pivot_table(index='pix', columns='year', values='growing_LAI_rel').reindex(index=info.index,
+                                                                                          columns=self.years).values
+        sp = T.load_df(self.spei_dff)
+        sp = sp[(sp['year'] >= self.years[0]) & (sp['year'] <= self.years[-1]) & sp['pix'].isin(set(info.index))]
+        ok = np.isfinite(lai).all(axis=1)
+        yrs = self.years.astype(float)
+        l_dt = np.full(lai.shape, np.nan)
+        l_dt[ok] = self.detrend(lai[ok], yrs)
+        n = len(self.years)
+        R = np.full((len(info), len(self.scales)), np.nan)
+        for k, sc in enumerate(self.scales):
+            v = sp.pivot_table(index='pix', columns='year', values=f'growing_{sc}').reindex(index=info.index,
+                                                                                           columns=self.years).values
+            m = ok & np.isfinite(v).all(axis=1)
+            a, b = l_dt[m], self.detrend(v[m], yrs)
+            R[m, k] = np.sum(a * b, axis=1) / np.sqrt(np.sum(a ** 2, axis=1) * np.sum(b ** 2, axis=1))
+        del sp
+        has = np.isfinite(R).any(axis=1)
+        k_best = np.zeros(len(info), dtype=int)
+        k_best[has] = np.nanargmax(R[has], axis=1)
+        r_max = np.full(len(info), np.nan)
+        r_max[has] = R[has, k_best[has]]
+        t = r_max * np.sqrt((n - 2) / (1 - r_max ** 2))
+        out = info.copy()
+        for k, sc in enumerate(self.scales):
+            out[f'r_{sc}'] = R[:, k]
+        out['r_max'] = r_max
+        out['p_max'] = 2 * stats.t.sf(np.abs(t), n - 2)
+        out['best_scale'] = np.where(r_max > 0, np.array(self.scales)[k_best], 'no positive r')
+        out = out[has]
+        reg = T.load_df(self.regions_dff)
+        out['class'] = reg['class'].reindex(out.index).values
+        T.save_df(out, self.table_dir + 'best_scale_LAI_detrended.df')
+        print('pixels:', len(out), '| r > 0 and p < 0.05:',
+              round(((out['r_max'] > 0) & (out['p_max'] < 0.05)).mean() * 100, 1), '%')
+        return out
+
+    def shares(self, d, by, cats):
+        names = self.scales + ['no positive r']
+        rows = []
+        for c in cats:
+            m = (d[by] == c).values
+            w = d['area_weight'].values[m]
+            b = d['best_scale'].values[m]
+            rows.append([c, int(m.sum())] + [w[b == sname].sum() / w.sum() * 100 for sname in names])
+        return pd.DataFrame(rows, columns=['set', 'n_pix'] + names)
+
+    def run(self):
+        import cartopy.crs as ccrs
+        from matplotlib.colors import BoundaryNorm, ListedColormap
+        d = self.best_scale()
+        g_tab = self.shares(d, 'group5', self.groups5)
+        c_tab = self.shares(d, 'class', self.classes)
+        a_tab = self.shares(d.assign(all='All'), 'all', ['All'])
+        tab = pd.concat([a_tab, g_tab, c_tab])
+        tab.to_csv(self.table_dir + 'best_scale_area.csv', index=False)
+        print(tab.round(1).to_string())
+        names = self.scales + ['no positive r']
+        cols = self.scale_colors + [self.none_color]
+        with plt.rc_context(self.font):
+            fig = plt.figure(figsize=(14, 5.2))
+            gs = fig.add_gridspec(1, 2, width_ratios=[1.35, 1], wspace=0.6)
+            ## a: best scale map
+            ax = fig.add_subplot(gs[0], projection=ccrs.PlateCarree())
+            code = pd.Series(range(len(names)), index=names).loc[d['best_scale'].values].values.astype(float)
+            im = ax.imshow(self.pix_map(d.assign(code=code), 'code'), cmap=ListedColormap(cols),
+                           norm=BoundaryNorm(np.arange(-0.5, len(names)), len(names)), extent=self.extent,
+                           transform=ccrs.PlateCarree(), interpolation='nearest')
+            self.map_axes(ax, 'best SPEI scale (months)', 'a')
+            cb = fig.colorbar(im, ax=ax, shrink=0.9, pad=0.03, ticks=range(len(names)))
+            cb.ax.set_yticklabels([n.replace('SPEI', '') for n in self.scales] + ['r \u2264 0'], fontsize=self.map_fs)
+            ax_a = ax
+            ## b: area share of each best scale per vegetation group (colours as in a)
+            ax = fig.add_subplot(gs[1])
+            t = g_tab.set_index('set').reindex(self.groups5)
+            y = np.arange(len(t))[::-1]
+            left_v = np.zeros(len(t))
+            for name, col in zip(names, cols):
+                v = t[name].values
+                ax.barh(y, v, left=left_v, color=col, height=0.75, edgecolor='white', linewidth=0.5)
+                left_v += v
+            ax.set_yticks(y)
+            ax.set_yticklabels(self.groups5, fontsize=17)
+            ax.set_xlim(0, 100)
+            ax.set_xlabel('Area (%)')
+            ax.spines[['top', 'right']].set_visible(False)
+            ax.set_title('area by vegetation type', loc='left', fontsize=self.map_fs + 4)
+            self.letter(ax, 'b')
+            ## match colour bar and panel b to the height of map a
+            fig.canvas.draw()
+            pm = ax_a.get_position()
+            pc = cb.ax.get_position()
+            cb.ax.set_position([pc.x0, pm.y0, pc.width, pm.height])
+            pb = ax.get_position()
+            ax.set_position([pb.x0, pm.y0, pb.width, pm.height])
+            plt.savefig(self.outdir + 'Slide_Figure3.png', dpi=300, bbox_inches='tight')
+            plt.savefig(self.outdir + 'Slide_Figure3.pdf', bbox_inches='tight')
+            plt.close()
+        print('saved Slide_Figure3')
+
+
 def main():
-    Figure1().run()
-    Figure2().run()
+    # Figure1().run()
+    # Figure2().run()
+    Figure3().run()   ## 2026-11-28
 
 
 if __name__ == '__main__':
