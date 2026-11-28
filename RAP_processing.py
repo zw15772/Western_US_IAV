@@ -396,10 +396,183 @@ class RAP_dict_map():
         print(line)
 
 
+class RAP_greening_composition():
+    ## 2026-11-28: how did LAI change in the decoupling classes? RAP cover change of 5 types (not a driver of the RF:
+    ##   cover change is part of the LAI response itself)
+    ## cover : RAP v3 annual cover on the 0.05 deg grid (Result\Dataframe\RAP\RAP_cover.df), % of the ground:
+    ##         AFG annual herb, PFG perennial herb, SHR shrub, TRE tree, BGR bare ground
+    ## change: dX = mean 2000-2024 - mean 1986-1999 (% points; RAP starts in 1986); >= 8 pre and >= 18 post years
+    ## pixels: the three classes of decoupling_regions (dry after 2000: decoupled, resistant, coupled), SPEI12
+    ## groups: Forest, Shrub (annual + perennial), Grass annual, Grass perennial, Savanna
+    ## output: {R2}\03_response\decoupling_regions\RAP_composition\
+    ##   RAP_composition_{scale}.df            per pixel: class, group, dLAI, dAFG ... dBGR, AFG_pre ... BGR_pre
+    ##   RAP_composition_class_{scale}.csv     area-weighted mean and median dX per class, and per group x class
+    ##   RAP_composition_dLAI_r_{scale}.csv    Spearman r of dLAI with each dX, all dry pixels and per class
+    ##   Fig_RAP_composition_{scale}           a mean dX per class (x = class, bars = cover type); b-d mean dX per
+    ##                                         vegetation group in each class; e r(dLAI, dX) per class (2026-11-28)
+    def __init__(self):
+        from window_config import R2
+        from scipy import stats
+        self.stats = stats
+        self.scale = 'SPEI12'
+        self.rap_dff = result_root + rf'\Dataframe\RAP\RAP_cover.df'
+        self.regions_dff = this_root + rf'\{R2}\03_response\decoupling_regions\decoupling_regions_{self.scale}.df'
+        self.outdir = this_root + rf'\{R2}\03_response\decoupling_regions\RAP_composition\\'
+        T.mk_dir(self.outdir, force=True)
+        self.covers = [('AFG', 'annual herb'), ('PFG', 'perennial herb'), ('SHR', 'shrub'), ('TRE', 'tree'),
+                       ('BGR', 'bare ground')]
+        self.pre, self.post = (1986, 1999), (2000, 2024)
+        self.min_pre, self.min_post = 8, 18
+        self.classes = ['decoupled', 'resistant', 'coupled']
+        self.class_colors = {'decoupled': '#4DAC26', 'resistant': '#E6AB02', 'coupled': '#A6611A'}
+        self.groups = ['Forest', 'Shrub', 'Grass annual', 'Grass perennial', 'Savanna']
+        self.cover_colors = {'AFG': '#EBA14A', 'PFG': '#4DAC26', 'SHR': '#A6611A', 'TRE': '#1B5E20', 'BGR': '#9E9E9E'}
+        self.min_n = 100   ## group x class cells with fewer pixels are drawn pale
+        self.font = {'font.size': 20, 'axes.titlesize': 22, 'axes.labelsize': 20, 'xtick.labelsize': 18,
+                     'ytick.labelsize': 18, 'legend.fontsize': 18}
+
+    def run(self):
+        df = self.cover_change()
+        tab = self.class_table(df)
+        rtab = self.lai_relation(df)
+        self.figure(tab, rtab)
+
+    def cover_change(self):
+        reg = T.load_df(self.regions_dff)
+        reg = reg[reg['class'].isin(self.classes)]
+        rap = T.load_df(self.rap_dff)
+        rap = rap[rap['pix'].isin(set(reg.index))]
+        out = reg[['lon', 'lat', 'area_weight', 'landcover_type', 'group', 'class', 'dLAI']].copy()
+        out['group5'] = out['group'].replace({'Shrub annual': 'Shrub', 'Shrub perennial': 'Shrub'})
+        years = np.arange(self.pre[0], self.post[1] + 1)
+        m_pre, m_post = years <= self.pre[1], years >= self.post[0]
+        for c, _ in self.covers:
+            arr = rap.pivot_table(index='pix', columns='year', values=f'RAP_{c}').reindex(index=out.index,
+                                                                                         columns=years).values
+            ok = (np.isfinite(arr[:, m_pre]).sum(axis=1) >= self.min_pre) & \
+                 (np.isfinite(arr[:, m_post]).sum(axis=1) >= self.min_post)
+            with np.errstate(invalid='ignore'):
+                pre, post = np.nanmean(arr[:, m_pre], axis=1), np.nanmean(arr[:, m_post], axis=1)
+            out[f'{c}_pre'] = np.where(ok, pre, np.nan)
+            out[f'd{c}'] = np.where(ok, post - pre, np.nan)
+        print('pixels:', len(out), '| with all 5 cover changes:',
+              int(out[[f'd{c}' for c, _ in self.covers]].notna().all(axis=1).sum()))
+        T.save_df(out, self.outdir + f'RAP_composition_{self.scale}.df')
+        return out
+
+    def wmean(self, d, col):
+        v, w = d[col].values, d['area_weight'].values
+        ok = np.isfinite(v)
+        return np.sum(v[ok] * w[ok]) / np.sum(w[ok]) if ok.any() else np.nan
+
+    def class_table(self, df):
+        rows = []
+        for g in ['All'] + self.groups:
+            for k in self.classes:
+                d = df[(df['class'] == k) & ((df['group5'] == g) if g != 'All' else True)]
+                if len(d) == 0:
+                    continue
+                row = [g, k, len(d), self.wmean(d, 'dLAI')]
+                for c, _ in self.covers:
+                    row += [self.wmean(d, f'd{c}'), np.nanmedian(d[f'd{c}'].values), self.wmean(d, f'{c}_pre')]
+                rows.append(row)
+        cols = ['group', 'class', 'n_pix', 'dLAI_mean']
+        for c, _ in self.covers:
+            cols += [f'd{c}_mean', f'd{c}_median', f'{c}_pre_mean']
+        tab = pd.DataFrame(rows, columns=cols)
+        tab.to_csv(self.outdir + f'RAP_composition_class_{self.scale}.csv', index=False)
+        print(tab[['group', 'class', 'n_pix', 'dLAI_mean'] + [f'd{c}_mean' for c, _ in self.covers]].round(2).to_string())
+        return tab
+
+    def lai_relation(self, df):
+        rows = []
+        for k in ['all dry'] + self.classes:
+            d = df if k == 'all dry' else df[df['class'] == k]
+            for c, name in self.covers:
+                ok = d[[f'd{c}', 'dLAI']].notna().all(axis=1)
+                r, p = self.stats.spearmanr(d.loc[ok, f'd{c}'], d.loc[ok, 'dLAI'])
+                rows.append([k, c, name, int(ok.sum()), r, p])
+        rtab = pd.DataFrame(rows, columns=['pixels', 'cover', 'name', 'n', 'spearman_r', 'p'])
+        rtab.to_csv(self.outdir + f'RAP_composition_dLAI_r_{self.scale}.csv', index=False)
+        print(rtab.round(3).to_string())
+        return rtab
+
+    def figure(self, tab, rtab):
+        ## 2026-11-28: x axis = the three classes (a) and the vegetation groups within each class (b-d), bars = cover types
+        names = [n for _, n in self.covers]
+        cols = self.cover_colors
+        nc = len(self.covers)
+        wbar = 0.8 / nc
+        with plt.rc_context(self.font):
+            fig = plt.figure(figsize=(28, 17))
+            gsp = fig.add_gridspec(2, 3, height_ratios=[1, 1], hspace=0.45, wspace=0.18)
+            ## a: per class
+            ax = fig.add_subplot(gsp[0, :2])
+            t = tab[tab['group'] == 'All'].set_index('class').reindex(self.classes)
+            x = np.arange(len(self.classes))
+            for j, (c, name) in enumerate(self.covers):
+                v = t[f'd{c}_mean'].values
+                ax.bar(x + (j - (nc - 1) / 2) * wbar, v, width=wbar, color=cols[c], label=name)
+                for xx, vv in zip(x, v):
+                    ax.text(xx + (j - (nc - 1) / 2) * wbar, vv + (0.08 if vv >= 0 else -0.08), f'{vv:+.1f}',
+                            ha='center', va='bottom' if vv >= 0 else 'top', fontsize=15)
+            ax.axhline(0, color='k', lw=0.8)
+            ax.margins(y=0.15)   ## room for the value labels
+            ax.set_xticks(x)
+            ax.set_xticklabels([f'{k}\nΔLAI {d:+.1f}%' for k, d in zip(self.classes, t['dLAI_mean'].values)])
+            ax.set_ylabel('cover change (% points)')
+            ax.set_title(f'a  RAP cover change, mean {self.post[0]}-{self.post[1]} − {self.pre[0]}-{self.pre[1]}',
+                         loc='left')
+            ax.legend(frameon=False, ncol=nc, loc='upper center', bbox_to_anchor=(0.5, -0.18))
+            ax.spines[['top', 'right']].set_visible(False)
+            ## c: r(dLAI, dX) per class
+            ax = fig.add_subplot(gsp[0, 2])
+            for j, (c, name) in enumerate(self.covers):
+                rr = rtab[rtab['cover'] == c].set_index('pixels').reindex(self.classes)['spearman_r'].values
+                ax.bar(x + (j - (nc - 1) / 2) * wbar, rr, width=wbar, color=cols[c])
+            ax.axhline(0, color='k', lw=0.8)
+            ax.set_xticks(x)
+            ax.set_xticklabels(self.classes)
+            ax.set_ylabel('Spearman r with ΔLAI')
+            ax.set_title('e  cover change vs ΔLAI', loc='left')
+            ax.spines[['top', 'right']].set_visible(False)
+            ## b-d: vegetation groups within each class
+            sub = tab[tab['group'] != 'All']
+            vals = sub[[f'd{c}_mean' for c, _ in self.covers]].values
+            lim = np.nanmax(np.abs(vals[sub['n_pix'].values >= self.min_n])) * 1.15
+            xg = np.arange(len(self.groups))
+            for k, cl in enumerate(self.classes):
+                ax = fig.add_subplot(gsp[1, k])
+                t = sub[sub['class'] == cl].set_index('group').reindex(self.groups)
+                small = t['n_pix'].fillna(0).values < self.min_n
+                for j, (c, name) in enumerate(self.covers):
+                    v = t[f'd{c}_mean'].values
+                    for xx, vv, sm in zip(xg, v, small):
+                        ax.bar(xx + (j - (nc - 1) / 2) * wbar, vv, width=wbar, color=cols[c], alpha=0.3 if sm else 1)
+                for xx, n, sm in zip(xg, t['n_pix'].fillna(0).values, small):
+                    if sm:
+                        ax.text(xx, -lim * 0.92, f'n={int(n)}', ha='center', fontsize=14, color='grey')
+                ax.axhline(0, color='k', lw=0.8)
+                ax.set_ylim(-lim, lim)
+                ax.set_xticks(xg)
+                ax.set_xticklabels([g.replace(' ', '\n') for g in self.groups], fontsize=16)
+                if k == 0:
+                    ax.set_ylabel('cover change (% points)')
+                else:
+                    ax.set_yticklabels([])
+                ax.set_title(f'{"bcd"[k]}  {cl}', loc='left', color=self.class_colors[cl], fontweight='bold')
+                ax.spines[['top', 'right']].set_visible(False)
+            plt.savefig(self.outdir + f'Fig_RAP_composition_{self.scale}.png', dpi=300, bbox_inches='tight')
+            plt.savefig(self.outdir + f'Fig_RAP_composition_{self.scale}.pdf', bbox_inches='tight')
+            plt.close()
+        print('saved', f'Fig_RAP_composition_{self.scale}')
+
+
 def main():
     # RAP_processing().run()   ## alternative without GEE: read the RAP server files with GDAL
     # RAP_GEE_download().run()   ## done 2026-11-13: 1986-2024 in Data\RAP\tmpl
-    RAP_dict_map().run()
+    # RAP_dict_map().run()
+    RAP_greening_composition().run()   ## 2026-11-28
 
 
 if __name__ == '__main__':

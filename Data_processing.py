@@ -3202,10 +3202,10 @@ class Data_processing_Daymet:
     def __init__(self):
         pass
     def run(self):
-        # self.download()
+        self.download()
         # self.daymet_nc_to_tif()      ## ~250 MB per day (whole continent); replaced by daymet_nc_to_005
-        self.daymet_nc_to_005()       ## 2026-11-15: daily prcp averaged to the 0.05 deg grid, one npy per year
-        self.daymet_gs_metrics()      ## 2026-11-15: rainfall structure in the growing season and the 8 months before
+        # self.daymet_nc_to_005()       ## 2026-11-15: daily prcp averaged to the 0.05 deg grid, one npy per year
+        # self.daymet_gs_metrics()      ## 2026-11-15: rainfall structure in the growing season and the 8 months before
         # self.resample()
         # self.extract_tif_from_shp()
         # self.transform_to_blocks()
@@ -3238,7 +3238,7 @@ class Data_processing_Daymet:
 
         base = "https://data.ornldaac.earthdata.nasa.gov/protected/daymet/Daymet_Daily_V4R1/data"
 
-        for year in range(1982, 2003):
+        for year in range(1993, 1994):
 
             fname = f"daymet_v4_daily_na_prcp_{year}.nc"
             url = f"{base}/{fname}"
@@ -5443,9 +5443,9 @@ def main():
     # Data_processing_MODIS_LAI().run()
     # Data_processing_GIMMS4g().run()
     # Data_processing_Terraclimate().run()
-    Data_processing_GLEAM_ET_VOD().run()
+    # Data_processing_GLEAM_ET_VOD().run()
     # calculating_mean_CV().run()
-    # Data_processing_Daymet().run()
+    Data_processing_Daymet().run()
     # Data_processing_Annual_NLCD().run()
     # Data_processing_NLCD_cropland().run()   ## cropland share per 0.05 deg pixel (2026-11-21)
     # Data_processing_ERA5land().run()

@@ -41,6 +41,7 @@
 ##   Fig_decoupling_RF_{set}_{scale}          a importance, b linear check, c observed vs predicted, d-i dependence
 from decoupling_regions import *
 import warnings
+import time
 
 
 class Decoupling_drivers(Decoupling_regions):
@@ -178,7 +179,9 @@ class Decoupling_drivers(Decoupling_regions):
             if pix in spatial_dic and len(spatial_dic[pix]) == n:
                 out[i] = np.array(spatial_dic[pix], dtype=float)[k0:k0 + nm]
         del spatial_dic
-        out[out < (-100 if var in ['tmax', 'tmin'] else 0)] = np.nan   ## fill values
+        out[out < (-100 if var in ['tmax', 'tmin'] or var.startswith('SPEI') else 0)] = np.nan   ## fill values
+        if var.startswith('SPEI'):   ## 2026-11-28: SPEI can be negative; +-inf / extreme values -> NaN
+            out[np.abs(out) > 10] = np.nan
         print(var, '| first year', first_year, '| months', n, '| pixels with data:', int(np.isfinite(out).all(axis=1).sum()),
               'of', len(pix_list))
         return out.reshape(len(pix_list), self.years[-1] - y0 + 1, 12)
@@ -441,7 +444,7 @@ class Decoupling_drivers_selected(Decoupling_drivers):
     ##   fire                  burn_frac
     ##   dP_GS : P summed over the GS months; dP_ant : P of the 8 months before the GS (as GS_P_antecedent in GS.df)
     ##   left out: P_pre, soil_pre, LAI_pre, T_pre, dSPEI12, dP, dVPD, dSoil, cover change
-    ##   soil water capacity and slope will be added when downloaded
+    ##   2026-11-28: + AWC (SoilGrids, Saxton & Rawls, 0-100 cm, mm; soil_processing.py) in every set; slope later
     ## checks (one swap each): snow_share -> T_pre;  dT -> dVPD;  dP_GS + dP_ant + dT -> dSPEI12
     ## target: relative dLAI (% of mean), as before
     ## grouped SHAP: sum of SHAP_% per mechanism (collinear members are read together)
@@ -452,21 +455,69 @@ class Decoupling_drivers_selected(Decoupling_drivers):
         self.outdir = self.outdir + rf'selected\\'
         T.mk_dir(self.outdir, force=True)
         self.n_ant = 8
-        main = ['AI_pre', 'summerP_share', 'snow_share', 'TRE_pre', 'SHR_pre', 'PFG_pre', 'AFG_pre', 'dP_GS', 'dP_ant',
-                'dT', 'burn_frac']
+        self.soil_dff = result_root + rf'\Dataframe\Soil\soil_AWC.df'
+        main = ['AI_pre', 'summerP_share', 'snow_share', 'TRE_pre', 'SHR_pre', 'PFG_pre', 'AFG_pre', 'LAI_pre', 'AWC',
+                'dP_GS', 'dP_ant', 'dT', 'burn_frac']   ## 2026-11-28: + LAI_pre (split check: real, not shared noise)
         self.set_dic = {'main': main,
                         'check_Tpre': [('T_pre' if f == 'snow_share' else f) for f in main],
                         'check_VPD': [('dVPD' if f == 'dT' else f) for f in main],
-                        'check_SPEI': [f for f in main if f not in ['dP_GS', 'dP_ant', 'dT']] + [f'd{self.scale}']}
+                        'check_SPEI': [f for f in main if f not in ['dP_GS', 'dP_ant', 'dT']] + ['dSPEI_GS', 'dSPEI_ant']}
+        ## 2026-11-28: check_SPEI as the main set: water balance in the GS and before it
+        ##   dSPEI_GS  = change of the GS mean SPEI03 (growing_SPEI03 of SPEI_GS_1958_2024{WIN}.df)
+        ##   dSPEI_ant = change of SPEI09 in the month before the GS starts (about the 8 antecedent months of dP_ant)
         self.group_dic = {'AI_pre': 'water background', 'summerP_share': 'seasonality', 'snow_share': 'seasonality',
                           'T_pre': 'seasonality', 'TRE_pre': 'vegetation structure', 'SHR_pre': 'vegetation structure',
                           'PFG_pre': 'vegetation structure', 'AFG_pre': 'vegetation structure',
                           'dP_GS': 'drought change', 'dP_ant': 'drought change', 'dT': 'drought change',
-                          'dVPD': 'drought change', f'd{self.scale}': 'drought change', 'burn_frac': 'fire'}
+                          'dVPD': 'drought change', f'd{self.scale}': 'drought change', 'burn_frac': 'fire',
+                          'AWC': 'soil', 'dSPEI_GS': 'drought change', 'dSPEI_ant': 'drought change',
+                          'dsnow_share': 'drought change', 'dsummerP_share': 'drought change',
+                          'CV_P_pre': 'water background', 'dGS_heavy_frac': 'drought change',
+                          'dGS_CDD': 'drought change', 'dant_heavy_frac': 'drought change',
+                          'dant_CDD': 'drought change'}
         self.kind_colors = {'water background': '#2166AC', 'seasonality': '#6A51A3', 'vegetation structure': '#4DAC26',
-                            'drought change': '#B2182B', 'fire': '#FF7F00'}
+                            'drought change': '#B2182B', 'fire': '#FF7F00', 'soil': '#8C510A'}
         self.label_dic['dP_GS'] = 'ΔGS P (%)'
         self.label_dic['dP_ant'] = 'Δantecedent P (%)'
+        self.label_dic['AWC'] = 'soil AWC 0-100 cm (mm)'
+        ## 2026-11-28: sets run with SHAP, figure and model B (the checks are run later)
+        self.run_sets = ['check_VPD', 'check_SPEI']   ## 2026-11-28: main done (tuned RF); check_Tpre dropped (Wen)
+        self.do_ablation = False   ## 3 ablation runs done (2026-11-28)
+        ## 2026-11-28: tuned RF (RF_tuning_by_group: min_samples_leaf 1, max_features 0.6 -> random CV 0.606,
+        ##   block CV 0.445; default 20 / 0.33 -> 0.519 / 0.413); deeper trees make SHAP slower -> 1500 pixels
+        self.rf_params.update(min_samples_leaf=1, max_features=0.6)
+        self.n_shap = 1500
+        ## 2026-11-28: add back one left-out driver at a time to the main set; R2 only (random CV, block CV, train),
+        ##   all on the same pixels -> decoupling_RF_ablation_{scale}.csv
+        ## 2026-11-28 (3rd run): main now has LAI_pre; candidates added one at a time
+        new = ['dsnow_share', 'dsummerP_share', 'CV_P_pre', 'dGS_heavy_frac', 'dGS_CDD', 'dant_heavy_frac', 'dant_CDD']
+        self.ablation_dic = {'+dsnow_share': ['dsnow_share'], '+dsummerP_share': ['dsummerP_share'],
+                             '+CV_P_pre': ['CV_P_pre'], '+GS rain intensity (heavy_frac, CDD)': ['dGS_heavy_frac', 'dGS_CDD'],
+                             '+ant rain intensity (heavy_frac, CDD)': ['dant_heavy_frac', 'dant_CDD'], '+all new': new}
+        ## 2nd run: '+LAI_pre' 0.523, '+VOD_pre' 0.354 (main 0.337, random CV)
+        ## new drivers (add_more):
+        ##   dsnow_share     post - pre snow share (P of months with Tmax < 5 deg C / annual P)
+        ##   dsummerP_share  post - pre Jul-Sep P share
+        ##   CV_P_pre        coefficient of variation of annual P 1982-1999
+        ##   dGS_ / dant_heavy_frac, dGS_ / dant_CDD: change of the share of P from days >= 10 mm (% points) and of
+        ##     the longest dry spell (days), GS and 8 months before; Daymet, pre = 1983-1999 (daymet_long_term.py)
+        self.daymet_dff = result_root + rf'\Dataframe\Daymet\Daymet_GS_metrics_SNU_1983_2024.df'
+        self.label_dic.update({'dsnow_share': 'Δsnow share', 'dsummerP_share': 'ΔJul-Sep P share',
+                               'CV_P_pre': 'CV of annual P pre', 'dGS_heavy_frac': 'ΔGS heavy-rain share (%)',
+                               'dGS_CDD': 'ΔGS longest dry spell (d)', 'dant_heavy_frac': 'Δant heavy-rain share (%)',
+                               'dant_CDD': 'Δant longest dry spell (d)', 'dSPEI_GS': 'ΔSPEI03 GS',
+                               'dSPEI_ant': 'ΔSPEI09 before GS'})
+        ## 2026-11-28: done in the first ablation run (R2 random CV +0.01 each): '+dP (annual)': ['dP'],
+        ##   '+P_pre': ['P_pre'], '+soil_pre (ERA5)': ['soil_pre']
+        ## VOD_pre: GS VODCA CXKu 1988-1999 mean of the 0.25 deg cell holding the pixel (VOD_processing.VOD_analysis,
+        ##   VOD_GS_by_year.csv; >= 10 of 12 years) -- vegetation density from microwaves, independent of the SNU LAI
+        ##   errors (LAI_pre shares the 1982-1999 noise with dLAI)
+        self.vod_csv = self.result2w + rf'04_water_carbon\VODCA_CXKu\VOD_GS_by_year.csv'
+        self.vod_lookup = self.result2w + rf'04_water_carbon\VODCA_CXKu\lookup_0.25deg.csv'
+        self.vod_min_year = 10
+        self.label_dic['VOD_pre'] = 'VOD pre (1988-1999)'
+        self.group_dic['VOD_pre'] = 'vegetation structure'
+        self.group_dic['LAI_pre'] = 'vegetation structure'
 
     def kind(self, f):
         return self.group_dic[f]
@@ -475,12 +526,23 @@ class Decoupling_drivers_selected(Decoupling_drivers):
         df = T.load_df(self.drivers_dff)
         if 'dP_GS' not in df.columns:
             df = self.add_gs_precip(df)
+        if 'AWC' not in df.columns:
+            df['AWC'] = T.load_df(self.soil_dff)['AWC_0_100'].reindex(df.index).values
+            print('AWC added | NaN:', int(df['AWC'].isna().sum()))
+            T.save_df(df, self.drivers_dff)
+        if 'VOD_pre' not in df.columns:
+            df = self.add_vod(df)
+        if 'dsnow_share' not in df.columns:
+            df = self.add_more(df)
         df = df[df['class'].isin(self.dry_classes)]
+        if self.do_ablation:
+            self.ablation(df)
         all_feats = list(dict.fromkeys(sum(self.set_dic.values(), [])))
         self.class_means(df, all_feats)
         self.driver_corr(df, all_feats)
         skill, groups = [], []
-        for name, feats in self.set_dic.items():
+        for name in self.run_sets:
+            feats = self.set_dic[name]
             d = self.complete(df, feats, name)
             res, sk = self.model_A(d, feats, name)
             skill.append(sk + [self.model_B(d, feats, name)])
@@ -493,6 +555,89 @@ class Decoupling_drivers_selected(Decoupling_drivers):
         groups.to_csv(self.outdir + f'decoupling_RF_groups_{self.scale}.csv')
         print(skill.round(3).to_string())
         print(groups.round(1).to_string())
+
+    def ablation(self, df):
+        ## R2 of the main set and of the main set + one left-out driver, same pixels for all
+        main = self.set_dic['main']
+        extra = sum(self.ablation_dic.values(), [])
+        d = self.complete(df, main + extra, 'ablation')
+        y = d['dLAI'].values.astype(float)
+        w = d['area_weight'].values.astype(float)
+        rows = []
+        for name, add in [('main', [])] + list(self.ablation_dic.items()):
+            X = d[main + add].values.astype(float)
+            rf = RandomForestRegressor(**self.rf_params)
+            r2_rand = self.wr2(y, self.oof(rf, X, y, w, None), w)
+            r2_block = self.wr2(y, self.oof(rf, X, y, w, self.blocks(d)), w)
+            r2_train = self.wr2(y, rf.fit(X, y, sample_weight=w).predict(X), w)
+            rows.append([name, len(d), r2_rand, r2_block, r2_train])
+            print(f'[ablation] {name}: R2 random CV {r2_rand:.3f} | block CV {r2_block:.3f} | train {r2_train:.3f}')
+        tab = pd.DataFrame(rows, columns=['set', 'n_pix', 'R2_random_cv', 'R2_block_cv', 'R2_train'])
+        tab['dR2_random_vs_main'] = tab['R2_random_cv'] - tab['R2_random_cv'].iloc[0]
+        tab.to_csv(self.outdir + f'decoupling_RF_ablation_{self.scale}.csv', index=False)
+        print(tab.round(3).to_string())
+
+    def add_more(self, df):
+        ## 2026-11-28: dsnow_share, dsummerP_share, CV_P_pre (TerraClimate), dSPEI_GS, dSPEI_ant, Daymet rain intensity
+        pix_list = list(df.index)
+        pre, post = self.years < self.split, self.years >= self.split
+        ppt = self.monthly('ppt', pix_list)
+        tmax = self.monthly('tmax', pix_list)
+        p_ann = ppt.sum(axis=2)
+        snow = np.where(tmax < self.snow_tmax, ppt, 0).sum(axis=2)
+        summer = ppt[:, :, 6:9].sum(axis=2)
+        df['dsnow_share'] = snow[:, post].sum(axis=1) / p_ann[:, post].sum(axis=1) - \
+                            snow[:, pre].sum(axis=1) / p_ann[:, pre].sum(axis=1)
+        df['dsummerP_share'] = summer[:, post].sum(axis=1) / p_ann[:, post].sum(axis=1) - \
+                               summer[:, pre].sum(axis=1) / p_ann[:, pre].sum(axis=1)
+        df['CV_P_pre'] = p_ann[:, pre].std(axis=1) / p_ann[:, pre].mean(axis=1)
+        del ppt, tmax
+        ## SPEI03 GS mean
+        sp = T.load_df(self.spei_dff)
+        sp = sp[(sp['year'] >= self.years[0]) & (sp['year'] <= self.years[-1]) & sp['pix'].isin(set(pix_list))]
+        arr = sp.pivot_table(index='pix', columns='year', values='growing_SPEI03').reindex(index=pix_list,
+                                                                                          columns=self.years).values
+        df['dSPEI_GS'] = np.nanmean(arr[:, post], axis=1) - np.nanmean(arr[:, pre], axis=1)
+        del sp
+        ## SPEI09 of the month before the GS start
+        gs = T.load_df(result_root + rf'\Dataframe\growing_season\{GS_TABLE}')[['gs_start']].reindex(pix_list)
+        s9 = self.monthly('SPEI09', pix_list, data_root + rf'TerraClimate\SPEI\SPEI_9_NOAA\dic\\',
+                          y0=self.years[0] - 1).reshape(len(pix_list), -1)   ## index 0 = Jan 1981
+        idx = (np.arange(len(self.years))[None, :] + 1) * 12 + gs['gs_start'].values.astype(int)[:, None] - 2
+        v = np.take_along_axis(s9, idx, axis=1)
+        df['dSPEI_ant'] = np.nanmean(v[:, post], axis=1) - np.nanmean(v[:, pre], axis=1)
+        del s9
+        ## Daymet rain intensity (pre = 1983-1999)
+        dm = T.load_df(self.daymet_dff)
+        dm = dm[dm['pix'].isin(set(pix_list))]
+        for col in ['GS_heavy_frac', 'GS_CDD', 'ant_heavy_frac', 'ant_CDD']:
+            a = dm.pivot_table(index='pix', columns='year', values=col).reindex(index=pix_list)
+            yrs = a.columns.values
+            a = a.values
+            df[f'd{col}'] = np.nanmean(a[:, yrs >= self.split], axis=1) - np.nanmean(a[:, yrs < self.split], axis=1)
+        del dm
+        for c in ['dsnow_share', 'dsummerP_share', 'CV_P_pre', 'dSPEI_GS', 'dSPEI_ant', 'dGS_heavy_frac', 'dGS_CDD',
+                  'dant_heavy_frac', 'dant_CDD']:
+            print(c, '| median:', np.round(np.nanmedian(df[c].values), 3), '| NaN:', int(np.isnan(df[c].values).sum()))
+        T.save_df(df, self.drivers_dff)
+        return df
+
+    def add_vod(self, df):
+        ## VOD_pre per 0.05 deg pixel = 1988-1999 GS VOD mean of its 0.25 deg cell
+        vod = pd.read_csv(self.vod_csv)
+        look = pd.read_csv(self.vod_lookup)[['r', 'c', 'lat', 'lon']]
+        years = [str(y) for y in range(1988, 2000)]
+        vod['VOD_pre'] = np.where(vod[years].notna().sum(axis=1) >= self.vod_min_year, vod[years].mean(axis=1), np.nan)
+        cell = look.merge(vod[['r', 'c', 'VOD_pre']], on=['r', 'c'])
+        cell['key'] = list(zip(np.round(cell['lon'].values, 3), np.round(cell['lat'].values, 3)))
+        val = dict(zip(cell['key'], cell['VOD_pre']))
+        ## centre of the 0.25 deg cell holding each pixel (grid edges at -125 + k x 0.25, 25.5 + k x 0.25)
+        clon = np.floor((df['lon'].values + 125) / 0.25) * 0.25 - 125 + 0.125
+        clat = np.floor((df['lat'].values - 25.5) / 0.25) * 0.25 + 25.5 + 0.125
+        df['VOD_pre'] = [val.get((round(x, 3), round(y, 3)), np.nan) for x, y in zip(clon, clat)]
+        print('VOD_pre added | pixels with a value:', int(df['VOD_pre'].notna().sum()), 'of', len(df))
+        T.save_df(df, self.drivers_dff)
+        return df
 
     def add_gs_precip(self, df):
         ## dP_GS, dP_ant (% of the 1982-1999 mean) from TerraClimate ppt (1981 needed for the antecedent months)
@@ -518,9 +663,176 @@ class Decoupling_drivers_selected(Decoupling_drivers):
         return df
 
 
+class LAI_pre_split_check(Decoupling_drivers_selected):
+    ## SI robustness (2026-11-28): is the R2 gain from LAI_pre real, or noise shared with dLAI?
+    ##   LAI_pre and dLAI both use the 1982-1999 SNU LAI, so an error in those years raises LAI_pre and lowers dLAI
+    ## split the pre years: target from the even years, LAI baseline from the odd years (no year in common)
+    ##   dLAI_even    = (mean 2000-2024 - mean of the even years 1982-1998) / mean of those years x 100 (GS LAI, %)
+    ##   LAI_pre_odd  = mean GS LAI of the odd years 1983-1999 (m2 m-2)   -> independent of the target's errors
+    ##   LAI_pre_even = mean GS LAI of the even years                       -> shares them (positive control)
+    ## sets (same pixels, target dLAI_even): main | main + LAI_pre_odd | main + LAI_pre_even
+    ##   gain with LAI_pre_odd close to the gain with LAI_pre_even -> real vegetation-density effect
+    ##   gain with LAI_pre_odd small -> the LAI_pre gain is shared noise
+    ## self.swap = True also runs the mirror (target from the odd years)
+    ## output : {R2}\03_response\decoupling_drivers\SI_LAI_pre_split\
+    ##   LAI_pre_split_check_{scale}.csv, Fig_SI_LAI_pre_split_check_{scale}
+    def __init__(self):
+        super().__init__()
+        self.outdir = self.result2w + rf'03_response\decoupling_drivers\SI_LAI_pre_split\\'
+        T.mk_dir(self.outdir, force=True)
+        self.swap = False
+
+    def run(self):
+        df = T.load_df(self.drivers_dff)
+        df = df[df['class'].isin(self.dry_classes)]
+        df = self.add_split(df)
+        main = self.set_dic['main']
+        cases = [('even', 'odd')] + ([('odd', 'even')] if self.swap else [])
+        rows = []
+        for tgt_years, base_years in cases:
+            tgt = f'dLAI_{tgt_years}'
+            d = self.complete(df, main + ['LAI_pre_odd', 'LAI_pre_even', tgt], f'split, target {tgt_years} years')
+            y = d[tgt].values.astype(float)
+            w = d['area_weight'].values.astype(float)
+            for name, add in [('main', []), (f'+LAI_pre, {base_years} years (independent)', [f'LAI_pre_{base_years}']),
+                              (f'+LAI_pre, {tgt_years} years (same years as target)', [f'LAI_pre_{tgt_years}'])]:
+                X = d[main + add].values.astype(float)
+                rf = RandomForestRegressor(**self.rf_params)
+                r2_rand = self.wr2(y, self.oof(rf, X, y, w, None), w)
+                r2_block = self.wr2(y, self.oof(rf, X, y, w, self.blocks(d)), w)
+                rows.append([f'target {tgt_years} years', name, len(d), r2_rand, r2_block])
+                print(f'[split, target {tgt_years}] {name}: R2 random CV {r2_rand:.3f} | block CV {r2_block:.3f}')
+        tab = pd.DataFrame(rows, columns=['target', 'set', 'n_pix', 'R2_random_cv', 'R2_block_cv'])
+        tab.to_csv(self.outdir + f'LAI_pre_split_check_{self.scale}.csv', index=False)
+        print(tab.round(3).to_string())
+        self.figure_split(tab)
+
+    def add_split(self, df):
+        lai = self.load()
+        lai = lai[lai['pix'].isin(set(df.index))]
+        arr = lai.pivot_table(index='pix', columns='year', values='growing_LAI').reindex(index=df.index,
+                                                                                         columns=self.years).values
+        pre, post = self.years < self.split, self.years >= self.split
+        for name, m in [('even', pre & (self.years % 2 == 0)), ('odd', pre & (self.years % 2 == 1))]:
+            df[f'LAI_pre_{name}'] = arr[:, m].mean(axis=1)
+            ref = arr[:, m | post].mean(axis=1)
+            df[f'dLAI_{name}'] = (arr[:, post].mean(axis=1) - arr[:, m].mean(axis=1)) / ref * 100
+        print('split: r(dLAI_even, dLAI) =', round(np.corrcoef(df['dLAI_even'], df['dLAI'])[0, 1], 3))
+        return df
+
+    def figure_split(self, tab):
+        font = {'font.size': 22, 'axes.titlesize': 22, 'axes.labelsize': 22, 'xtick.labelsize': 18, 'ytick.labelsize': 20}
+        with plt.rc_context(font):
+            fig, axs = plt.subplots(1, tab['target'].nunique(), figsize=(12 * tab['target'].nunique(), 8), squeeze=False)
+            for ax, (tgt, t) in zip(axs[0], tab.groupby('target', sort=False)):
+                x = np.arange(len(t))
+                for k, (col, lab, c) in enumerate([('R2_random_cv', 'random CV', '#2166AC'),
+                                                   ('R2_block_cv', '1° block CV', '#92C5DE')]):
+                    ax.bar(x + (k - 0.5) * 0.38, t[col], width=0.38, color=c, label=lab)
+                    for xx, v in zip(x, t[col]):
+                        ax.text(xx + (k - 0.5) * 0.38, v + 0.01, f'{v:.2f}', ha='center', va='bottom', fontsize=18)
+                ax.set_xticks(x)
+                ax.set_xticklabels([sname.replace(' (', '\n(') for sname in t['set']])
+                ax.set_ylabel('R²')
+                ax.set_ylim(0, max(0.7, tab[['R2_random_cv', 'R2_block_cv']].values.max() + 0.08))
+                ax.set_title(f'dLAI from the {tgt.split()[1]} pre years', loc='left')
+                ax.legend(frameon=False, loc='upper left')
+                ax.spines[['top', 'right']].set_visible(False)
+            plt.savefig(self.outdir + f'Fig_SI_LAI_pre_split_check_{self.scale}.png', dpi=300, bbox_inches='tight')
+            plt.savefig(self.outdir + f'Fig_SI_LAI_pre_split_check_{self.scale}.pdf', bbox_inches='tight')
+            plt.close()
+        print('saved', f'Fig_SI_LAI_pre_split_check_{self.scale}')
+
+
+class RF_tuning_by_group(Decoupling_drivers_selected):
+    ## 2026-11-28: towards R2 >= 0.65 (random CV), main set of Decoupling_drivers_selected (13 drivers)
+    ## step 1 tuning: RF with min_samples_leaf x max_features (n_estimators 300); random CV R2 for every combination,
+    ##   block CV R2 for the best one (and the default 20 / 0.33)
+    ## step 2 by group: one RF per vegetation group (Forest, Shrub, Grass annual, Grass perennial, Savanna), default
+    ##   and best parameters; R2 within each group and pooled (out-of-fold predictions of all groups together, so it
+    ##   can be compared with the single model)
+    ## output : {R2}\03_response\decoupling_drivers\selected\tuning\
+    ##   RF_tuning_{scale}.csv, RF_by_group_{scale}.csv
+    def __init__(self):
+        super().__init__()
+        self.outdir = self.outdir + rf'tuning\\'
+        T.mk_dir(self.outdir, force=True)
+        self.leaf_list = [20, 10, 5, 1]
+        self.feat_list = [0.33, 0.6]
+        self.groups5 = ['Forest', 'Shrub', 'Grass annual', 'Grass perennial', 'Savanna']
+
+    def run(self):
+        df = T.load_df(self.drivers_dff)
+        df = df[df['class'].isin(self.dry_classes)]
+        df['group5'] = df['group'].replace({'Shrub annual': 'Shrub', 'Shrub perennial': 'Shrub'})
+        d = self.complete(df, self.set_dic['main'], 'tuning')
+        best = self.tune(d)
+        self.by_group(d, best)
+
+    def params(self, leaf, feat):
+        p = dict(self.rf_params)
+        p.update(min_samples_leaf=leaf, max_features=feat)
+        return p
+
+    def tune(self, d):
+        X = d[self.set_dic['main']].values.astype(float)
+        y = d['dLAI'].values.astype(float)
+        w = d['area_weight'].values.astype(float)
+        rows = []
+        for leaf in self.leaf_list:
+            for feat in self.feat_list:
+                t0 = time.time()
+                r2 = self.wr2(y, self.oof(RandomForestRegressor(**self.params(leaf, feat)), X, y, w, None), w)
+                rows.append([leaf, feat, r2, np.nan])
+                print(f'[tuning] min_samples_leaf {leaf}, max_features {feat}: R2 random CV {r2:.3f} '
+                      f'({time.time() - t0:.0f} s)')
+        tab = pd.DataFrame(rows, columns=['min_samples_leaf', 'max_features', 'R2_random_cv', 'R2_block_cv'])
+        k = int(tab['R2_random_cv'].idxmax())
+        best = (int(tab.loc[k, 'min_samples_leaf']), float(tab.loc[k, 'max_features']))
+        for leaf, feat in {best, (20, 0.33)}:
+            m = (tab['min_samples_leaf'] == leaf) & (tab['max_features'] == feat)
+            tab.loc[m, 'R2_block_cv'] = self.wr2(y, self.oof(RandomForestRegressor(**self.params(leaf, feat)), X, y, w,
+                                                             self.blocks(d)), w)
+        tab.to_csv(self.outdir + f'RF_tuning_{self.scale}.csv', index=False)
+        print(tab.round(3).to_string())
+        print('best:', best)
+        return best
+
+    def by_group(self, d, best):
+        feats = self.set_dic['main']
+        rows = []
+        for label, (leaf, feat) in [('default', (20, 0.33)), ('best', best)]:
+            y_all = d['dLAI'].values.astype(float)
+            w_all = d['area_weight'].values.astype(float)
+            pred_r, pred_b = np.full(len(d), np.nan), np.full(len(d), np.nan)
+            for g in self.groups5:
+                m = (d['group5'] == g).values
+                if m.sum() < 200:
+                    print(g, 'skipped: n =', int(m.sum()))
+                    continue
+                dg = d[m]
+                X, y, w = dg[feats].values.astype(float), y_all[m], w_all[m]
+                rf = RandomForestRegressor(**self.params(leaf, feat))
+                pred_r[m] = self.oof(rf, X, y, w, None)
+                pred_b[m] = self.oof(rf, X, y, w, self.blocks(dg))
+                rows.append([label, leaf, feat, g, int(m.sum()), self.wr2(y, pred_r[m], w), self.wr2(y, pred_b[m], w)])
+                print(f'[by group, {label}] {g} (n={int(m.sum())}): R2 random CV {rows[-1][5]:.3f} | '
+                      f'block CV {rows[-1][6]:.3f}')
+            ok = np.isfinite(pred_r)
+            rows.append([label, leaf, feat, 'pooled', int(ok.sum()), self.wr2(y_all[ok], pred_r[ok], w_all[ok]),
+                         self.wr2(y_all[ok], pred_b[ok], w_all[ok])])
+            print(f'[by group, {label}] pooled: R2 random CV {rows[-1][5]:.3f} | block CV {rows[-1][6]:.3f}')
+        tab = pd.DataFrame(rows, columns=['params', 'min_samples_leaf', 'max_features', 'group', 'n_pix',
+                                          'R2_random_cv', 'R2_block_cv'])
+        tab.to_csv(self.outdir + f'RF_by_group_{self.scale}.csv', index=False)
+        print(tab.round(3).to_string())
+
+
 def main():
     # Decoupling_drivers().run()
-    Decoupling_drivers_selected().run()   ## 2026-11-28
+    Decoupling_drivers_selected().run()   ## 2026-11-28: tuned RF, main set with LAI_pre
+    # LAI_pre_split_check().run()   ## 2026-11-28, SI (done)
+    # RF_tuning_by_group().run()   ## 2026-11-28 (done)
 
 
 if __name__ == '__main__':
