@@ -687,7 +687,9 @@ class GCB_inversions(CarboScope_analysis):
         print('NEE vs best-scale SPEI (negative r: wetter -> more uptake):')
         print(out.round(2).to_string())
 
-    def fig_all_members(self):
+    def fig_all_members(self, name='', region='study-area'):
+        ## 2026-12-01: name / region optional (default = old behaviour); GCB_inversions_drought calls it with
+        ##   name='_drought-affected' -> reads GCB_NEE_members_drought-affected.csv, writes ..._drought-affected outputs
         ## 2026-11-26: every member in its own colour (not grey), from the existing GCB_NEE_members.csv (no re-read of
         ##   the netCDF); top: 1980-2024; bottom: 2010-2024 zoom (most members start in 2015); black = median
         ##   (>= 5 members); dashed = names with 'Satellite'; legend shows each member's years
@@ -696,10 +698,10 @@ class GCB_inversions(CarboScope_analysis):
         ##   near zero and changes sign; trends are unchanged by the anomaly
         ## only GCB members (the standalone CAMS / CarboScope downloads are not on this figure)
         ## output: GCB_NEE_members_anomaly.csv, Fig_GCB_NEE_all_members.png / .pdf
-        ann = pd.read_csv(self.outdir2 + 'GCB_NEE_members.csv', index_col=0)
+        ann = pd.read_csv(self.outdir2 + f'GCB_NEE_members{name}.csv', index_col=0)
         b0, b1 = 2015, 2024
         ann = ann - ann.loc[b0:b1].mean()
-        ann.to_csv(self.outdir2 + 'GCB_NEE_members_anomaly.csv')
+        ann.to_csv(self.outdir2 + f'GCB_NEE_members{name}_anomaly.csv')
         yrs = ann.index.values
         med = ann.median(axis=1, skipna=True).where(ann.notna().sum(axis=1) >= 5)
         cols = plt.get_cmap('tab20').colors
@@ -722,15 +724,15 @@ class GCB_inversions(CarboScope_analysis):
                 ax.set_ylim(np.nanmin(v) - pad, np.nanmax(v) + pad)   ## y range from the years shown in this panel
                 ax.set_ylabel(f'NEE anomaly (Tg C per year)\nvs {b0}-{b1} mean, negative = more uptake')
                 ax.spines[['top', 'right']].set_visible(False)
-            axs[0].set_title(f'{self.tag} inversions, study-area NEE anomaly, all members')
+            axs[0].set_title(f'{self.tag} inversions, {region} NEE anomaly, all members')
             axs[1].set_title('2010-2024 zoom')
             axs[1].set_xlabel('Year')
             axs[0].legend(frameon=False, loc='upper left', bbox_to_anchor=(1.01, 1.0), fontsize=20)
             plt.tight_layout()
-            plt.savefig(self.outdir2 + 'Fig_GCB_NEE_all_members.png', dpi=300, bbox_inches='tight')
-            plt.savefig(self.outdir2 + 'Fig_GCB_NEE_all_members.pdf', bbox_inches='tight')
+            plt.savefig(self.outdir2 + f'Fig_GCB_NEE_all_members{name}.png', dpi=300, bbox_inches='tight')
+            plt.savefig(self.outdir2 + f'Fig_GCB_NEE_all_members{name}.pdf', bbox_inches='tight')
             plt.close()
-        print('saved', self.outdir2 + 'Fig_GCB_NEE_all_members.png')
+        print('saved', self.outdir2 + f'Fig_GCB_NEE_all_members{name}.png')
 
 
 class GCB_tif_dic(GCB_inversions):
@@ -842,14 +844,121 @@ class GCB_tif_dic(GCB_inversions):
             print(f'{nm}: {row} x {col} pixels, {len(month_list)} months ({n_valid} with data) -> {outdir}')
 
 
+class GCB_inversions_drought(GCB_inversions):
+    ## 2026-12-01: GCB inversion NEE of the drought-affected area only (and its classes), not the whole study area
+    ## pixels: decoupling_regions_best.df (best SPEI scale, definition C): drought-affected = mean SPEI 2000-2024 < -0.5
+    ##         and lower than 1982-1999 (Welch p < 0.05) = decoupled + resistant + coupled; not dry = 'not dry'
+    ## method: as GCB_inversions: native 1 deg, each cell weighted by the area of the selected 0.05 deg pixels inside it;
+    ##         annual NEE per member (Tg C per year, full years only) and per unit area (g C m-2 per year = total /
+    ##         selected area), so regions of different size can be compared
+    ## caveat: 1 deg cells mix classes; the class series differ only by how the cells are weighted (tendency, not a
+    ##         separation of the class fluxes); the drought-affected area is ~75% of the study area
+    ## output: {R2}\04_water_carbon\GCB_inversions\drought_affected\
+    ##   GCB_NEE_members_{subset}.csv (Tg C per year), GCB_NEE_subset_median.csv (median and IQR of the members, years
+    ##   with >= 5 members, Tg C per year and g C m-2 per year), GCB_NEE_subset_summary.csv (area, mean 2015-2024,
+    ##   median member trend 2001-2024 and 2015-2024 per unit area, n members), Fig_GCB_NEE_drought_affected.png / .pdf
+    def __init__(self):
+        super().__init__()
+        self.reg_dff = this_root + rf'\{R2}\03_response\decoupling_regions\best_scale\decoupling_regions_best.df'
+        self.outdir2 = this_root + rf'\{R2}\04_water_carbon\GCB_inversions\drought_affected\\'   ## member_series writes here
+        T.mk_dir(self.outdir2, force=True)
+        self.subsets = {'study area': ['decoupled', 'resistant', 'coupled', 'not dry', 'no response'],
+                        'drought-affected': ['decoupled', 'resistant', 'coupled'],
+                        'not dry': ['not dry'],
+                        'decoupled': ['decoupled'], 'resistant': ['resistant'], 'coupled': ['coupled']}
+        self.sub_colors = {'study area': '#000000', 'drought-affected': '#B35806', 'not dry': '#2166AC',
+                           'decoupled': '#4DAC26', 'resistant': '#E6AB02', 'coupled': '#A6611A'}
+        self.min_members = 5
+
+    def subset_weights(self, grid, info):
+        ## area (m2) of the selected 0.05 deg pixels in each 1 deg cell (as study_area_weights)
+        lat, lon = grid['lat'], grid['lon']
+        lon_c = np.where(lon > 180, lon - 360, lon)
+        i = np.argmin(np.abs(info['lat'].values[:, None] - lat[None, :]), axis=1)
+        j = np.argmin(np.abs(info['lon'].values[:, None] - lon_c[None, :]), axis=1)
+        px = (0.05 * 111.32e3) ** 2 * np.cos(np.deg2rad(info['lat'].values))
+        w = np.zeros(grid['area'].shape)
+        np.add.at(w, (i, j), px)
+        return w
+
+    def run(self):
+        from scipy import stats
+        reg = T.load_df(self.reg_dff)
+        ds, grid = self.open_box()
+        med_rows, summ = [], []
+        anns = {}
+        for name, classes in self.subsets.items():
+            info = reg[reg['class'].isin(classes)]
+            w = self.subset_weights(grid, info)
+            area = w.sum()
+            ann = self.member_series(ds, grid, w)                       ## Tg C per year, writes GCB_NEE_members.csv
+            os.replace(self.outdir2 + 'GCB_NEE_members.csv', self.outdir2 + f'GCB_NEE_members_{name}.csv')
+            anns[name] = ann
+            per = ann * 1e12 / area                                     ## g C m-2 per year
+            n = ann.notna().sum(axis=1)
+            for unit, x in [('TgC_per_yr', ann), ('gC_m2_per_yr', per)]:
+                med_rows.append(pd.DataFrame({'subset': name, 'unit': unit, 'year': ann.index,
+                                              'median': x.median(axis=1).where(n >= self.min_members).values,
+                                              'q25': x.quantile(0.25, axis=1).where(n >= self.min_members).values,
+                                              'q75': x.quantile(0.75, axis=1).where(n >= self.min_members).values,
+                                              'n_members': n.values}))
+            row = [name, len(info), area / 1e12, per.loc[2015:2024].mean().median()]
+            for t0, t1 in [(2001, 2024), (2015, 2024)]:
+                tr = []
+                for m in per.columns:
+                    d = per.loc[t0:t1, m].dropna()
+                    if len(d) >= 0.9 * (t1 - t0 + 1):
+                        tr.append(stats.linregress(d.index.values, d.values)[0] * 10)
+                row += [np.median(tr) if tr else np.nan, int(np.sum(np.array(tr) > 0)), len(tr)]
+            summ.append(row)
+        med = pd.concat(med_rows)
+        med.to_csv(self.outdir2 + 'GCB_NEE_subset_median.csv', index=False)
+        summ = pd.DataFrame(summ, columns=['subset', 'n_pixels', 'area_million_km2', 'mean_2015_2024_gC_m2_yr',
+                                           'median_trend_2001_2024_gC_m2_decade', 'n_positive_2001_2024', 'n_members_2001_2024',
+                                           'median_trend_2015_2024_gC_m2_decade', 'n_positive_2015_2024', 'n_members_2015_2024'])
+        summ.to_csv(self.outdir2 + 'GCB_NEE_subset_summary.csv', index=False)
+        print(summ.round(2).to_string())
+        self.fig_subsets(med)
+
+    def fig_subsets(self, med):
+        ## a: total NEE (Tg C per year) of the study area, drought-affected and not-dry area; b: per unit area
+        ##   (g C m-2 per year) of drought-affected vs not dry; c: per unit area of the three classes
+        panels = [('a', 'TgC_per_yr', ['study area', 'drought-affected', 'not dry'], 'NEE (Tg C per year)'),
+                  ('b', 'gC_m2_per_yr', ['drought-affected', 'not dry'], 'NEE (g C m$^{-2}$ per year)'),
+                  ('c', 'gC_m2_per_yr', ['decoupled', 'resistant', 'coupled'], 'NEE (g C m$^{-2}$ per year)')]
+        with plt.rc_context(self.font):
+            fig, axs = plt.subplots(1, 3, figsize=(24, 7.5))
+            plt.subplots_adjust(wspace=0.3)
+            for ax, (L, unit, subs, ylab) in zip(axs, panels):
+                for sname in subs:
+                    d = med[(med['subset'] == sname) & (med['unit'] == unit)].set_index('year')
+                    col = self.sub_colors[sname]
+                    ax.fill_between(d.index, d['q25'], d['q75'], color=col, alpha=0.15, lw=0)
+                    ax.plot(d.index, d['median'], color=col, lw=3, label=sname)
+                ax.axhline(0, color='grey', lw=1)
+                ax.axvline(1999.5, color='grey', lw=1.5, ls=':')
+                ax.set_xlim(1980, 2024)
+                ax.set_ylabel(ylab + '\nnegative = uptake')
+                ax.legend(frameon=False, loc='lower left', fontsize=16)
+                ax.set_title(f'{L}', loc='left', fontweight='bold')
+                ax.spines[['top', 'right']].set_visible(False)
+            axs[1].set_xlabel(f'Year ({self.tag} members: median, IQR; years with >= {self.min_members} members)')
+            plt.savefig(self.outdir2 + 'Fig_GCB_NEE_drought_affected.png', dpi=300, bbox_inches='tight')
+            plt.savefig(self.outdir2 + 'Fig_GCB_NEE_drought_affected.pdf', bbox_inches='tight')
+            plt.close()
+        print('saved Fig_GCB_NEE_drought_affected')
+
+
 def main():
     # CAMS_download().run()     ## 1: 1979-2025, one file per year (done 2026-11-25)
     # CAMS_inspect().run(2010)  ## 2: look at one year
     # CAMS_analysis().run()      ## 3: study-area NEE 1979-2024 (done 2026-11-25)
     # CarboScope_analysis().run()  ## 4: CarboScope nbetEXToc_v2025 + comparison (done 2026-11-25)
     # GCB_inversions().run()       ## 5: GCB2025 ensemble of 14 inversions (2026-11-25)
-    GCB_tif_dic().run()            ## 6: GCB members -> monthly tif + per-pixel dic (2026-11-26)
-    GCB_inversions().fig_all_members()   ## 7: all members in one time series figure (2026-11-26)
+    # GCB_tif_dic().run()            ## 6: GCB members -> monthly tif + per-pixel dic (2026-11-26)
+    # GCB_inversions().fig_all_members()   ## 7: all members in one time series figure (2026-11-26)
+    # GCB_inversions_drought().run()   ## 8: NEE of the drought-affected area and its classes (2026-12-01, done)
+    GCB_inversions_drought().fig_all_members('_drought-affected', 'drought-affected')   ## 9: all members, 1982-2024 (2026-12-01)
 
 
 if __name__ == '__main__':

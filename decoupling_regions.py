@@ -562,6 +562,13 @@ class Decoupling_regions_best(Decoupling_regions):
         print(f'same class: {same:.1f} % of the area')
         return mat
 
+    def figure_saved(self):
+        ## 2026-11-30: redraw Fig_decoupling_regions_best from the saved df and csv (no SPEI read)
+        df = T.load_df(self.outdir + 'decoupling_regions_best.df')
+        tiers = pd.read_csv(self.outdir + 'decoupling_SPEI_tiers_best.csv')
+        trans = pd.read_csv(self.outdir + 'decoupling_transition_best.csv', index_col=0)
+        self.figure_best(df, tiers, trans)
+
     def figure_best(self, df, tiers, trans=None):
         import cartopy.crs as ccrs
         import cartopy.feature as cfeature
@@ -644,16 +651,19 @@ class Decoupling_regions_best(Decoupling_regions):
                           for gg in self.groups])
             n = np.array([[ta.loc[(gg, t), 'n_pix'] if (gg, t) in ta.index else 0 for t in tnames]
                           for gg in self.groups])
-            bounds = np.arange(0, 71, 10)
+            ## 2026-11-30: diverging colours centred on 40 % (decoupled share of all drought-affected pixels):
+            ##   green above, brown below
+            bounds = np.arange(0, 81, 10)
+            cmap_d = plt.get_cmap('BrBG')
             ax = fig.add_axes([0.42, 0.04, 0.20, 0.27])
-            im = ax.imshow(v, cmap='Greens', norm=BoundaryNorm(bounds, plt.get_cmap('Greens').N, extend='max'),
-                           aspect='auto')
+            im = ax.imshow(v, cmap=cmap_d, norm=BoundaryNorm(bounds, cmap_d.N), aspect='auto')
             for i in range(v.shape[0]):
                 for j in range(v.shape[1]):
                     if np.isfinite(v[i, j]):
                         small = n[i, j] < self.min_n_tier
                         ax.text(j, i, f'{v[i, j]:.0f}' + ('*' if small else ''), ha='center', va='center', fontsize=18,
-                                color='grey' if small else ('white' if v[i, j] >= 40 else 'black'))
+                                color=(('#CCCCCC' if (v[i, j] >= 65 or v[i, j] < 15) else 'grey') if small else
+                                       ('white' if (v[i, j] >= 65 or v[i, j] < 15) else 'black')))
             ax.set_xticks(range(len(tnames)))
             ax.set_xticklabels([l for _, l in self.tiers], fontsize=16)
             ax.set_yticks(range(len(self.groups)))
@@ -738,8 +748,17 @@ class Decoupling_LAI_trend_best(Decoupling_LAI_trend):
         tab['SPEI_trend_%'] = tab[[f'LAI_{t}_%' for t in self.trend_names]].sum(axis=1)
         tab.to_csv(self.outdir + f'decoupling_SPEI_LAI_trend_{self.scale}.csv', index=False)
         print(tab[tab['group'] == 'All'].round(1).to_string())
-        ## figure: All, one heat map per class, rows = SPEI trend, columns = LAI trend, area % of the class
+        self.spei_trend_all_figure(tab)   ## 2026-11-30: drawing moved to its own method (redraw from the csv)
+        self.spei_trend_veg_figure(tab)   ## 2026-11-28
+        return tab
+
+    def spei_trend_all_figure(self, tab=None):
+        ## figure: All, one heat map per class, rows = SPEI trend, columns = LAI trend, area % of the class;
+        ##   tab = None reads the csv of spei_trend_check (2026-11-30)
         from matplotlib.colors import BoundaryNorm
+        if tab is None:
+            tab = pd.read_csv(self.outdir + f'decoupling_SPEI_LAI_trend_{self.scale}.csv')
+        s_names = ['drying', 'no trend', 'wetting']
         font = {'font.size': 22, 'axes.titlesize': 24, 'axes.labelsize': 22, 'xtick.labelsize': 20, 'ytick.labelsize': 20}
         t_all = tab[tab['group'] == 'All'].set_index(['class', 'SPEI_trend'])
         bounds = np.arange(0, 61, 10)
@@ -766,8 +785,6 @@ class Decoupling_LAI_trend_best(Decoupling_LAI_trend):
             plt.savefig(self.outdir + f'Fig_SPEI_LAI_trend_{self.scale}.pdf', bbox_inches='tight')
             plt.close()
         print('saved', f'Fig_SPEI_LAI_trend_{self.scale}')
-        self.spei_trend_veg_figure(tab)   ## 2026-11-28
-        return tab
 
     def spei_trend_veg_figure(self, tab=None):
         ## 2026-11-28: the SPEI trend x LAI trend heat maps for every vegetation group: rows = classes (decoupled,
@@ -897,7 +914,9 @@ def main():
     # Decoupling_LAI_trend().run()   ## 2026-11-28
     # Decoupling_regions_best().run()   ## 2026-11-28: main version, best SPEI scale
     # Decoupling_LAI_trend_best().run()   ## 2026-11-28: LAI trend 2000-2024 in the best-scale classes
-    Decoupling_LAI_trend_best().spei_trend_veg_figure()   ## 2026-11-28: from the csv of run(), fast
+    # Decoupling_LAI_trend_best().spei_trend_veg_figure()   ## 2026-11-28: from the csv of run(), fast
+    # Decoupling_regions_best().figure_saved()   ## 2026-11-30: diverging colours in d, from the saved files, fast
+    Decoupling_LAI_trend_best().spei_trend_all_figure()   ## 2026-11-30: LAI labels greening / browning, from the csv
 
 
 if __name__ == '__main__':
