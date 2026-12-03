@@ -22,6 +22,8 @@
 ## output : Result2_snuwin\00_overview\slides\  Slide_Figure1.png / .pdf, Slide_Figure2.png / .pdf, *_trends.csv
 from Time_series_plotting import *
 import warnings
+## 2026-12-01: names shown on figures for the classes (df values stay decoupled / resistant / coupled)
+CLASS_SHOW = {'decoupled': 'Higher', 'resistant': 'Unchanged', 'coupled': 'Lower'}
 
 
 class Slide_figure(Long_LAI_time_series):
@@ -215,6 +217,167 @@ class Figure1(Slide_figure):
             self.save('Slide_Figure1', rows)
 
 
+class Figure1_best(Figure1):
+    ## 2026-12-01: slide 5 at each pixel's best SPEI scale (as the megadrought area of slide 7 and the classes),
+    ##   replaces the SPEI12 version (Figure1 kept); best scale = largest r of detrended GS LAI vs GS SPEI, 1982-2024
+    ##   (best_scale_LAI_detrended.df); pixels with r <= 0 at every scale are left out
+    ##   a  area-weighted mean best-scale SPEI (thin: fixed scales 3-48, from the area csv), trend lines
+    ##   c  (2026-12-01: SI, Slide_FigureS_wet_dry_area_best) wet / dry area per year at the best scale
+    ##   b  mean SPEI 2000-24 - 1982-99         d  mean SPEI 2000-24 (how dry the megadrought is)
+    ##   e  (2026-12-01: SI, Slide_FigureS_dry_years_best) % of the years 2000-24 with SPEI < -1
+    ##   f  area % per level of the mean SPEI 2000-24 (whole study area), next to d
+    ## output: Slide_Figure1_best.png / .pdf / _trends.csv, Slide_Figure1_best_levels.csv, Slide_Figure1_best_pix.df
+    def __init__(self):
+        super().__init__()
+        self.classes_dff = self.result2w + rf'03_response\decoupling_regions\best_scale\decoupling_regions_best.df'
+        self.mega_classes = ['decoupled', 'resistant', 'coupled']
+        self.level_bounds = [-2.5, -2, -1.5, -1, -0.5, 0.5, 1]
+        self.levels = [('< -2', -np.inf, -2), ('-2~-1.5', -2, -1.5), ('-1.5~-1', -1.5, -1), ('-1~-0.5', -1, -0.5),
+                       ('-0.5~0.5', -0.5, 0.5), ('> 0.5', 0.5, np.inf)]
+        self.best_color = '#7F1D1D'
+
+    def run(self):
+        import cartopy.crs as ccrs
+        from matplotlib.colors import BoundaryNorm, ListedColormap
+        import matplotlib.patches as mpatches
+        from decoupling_regions import Decoupling_regions_best
+        info, lai, spei = Decoupling_regions_best().load_best()
+        del lai
+        ok = np.isfinite(spei).all(axis=1)
+        info, spei = info[ok], spei[ok]
+        w = info['area_weight'].values
+        yrs = self.years
+        pre, post = yrs < self.split, yrs >= self.split
+        mega = T.load_df(self.classes_dff)
+        mega = set(mega.index[mega['class'].isin(self.mega_classes)])
+        P = pd.DataFrame(index=info.index)
+        P['mega'] = info.index.isin(mega)
+        P['SPEI_post'] = spei[:, post].mean(axis=1)
+        P['dSPEI'] = P['SPEI_post'] - spei[:, pre].mean(axis=1)
+        P['dry_years_pct'] = (spei[:, post] < -1).mean(axis=1) * 100
+        P['area_weight'] = w
+        T.save_df(P, self.outdir + 'Slide_Figure1_best_pix.df')
+        ## f table: area % per level of the mean SPEI 2000-24
+        rows_f = []
+        for name, lo, hi in self.levels:
+            m = (P['SPEI_post'] >= lo) & (P['SPEI_post'] < hi)
+            rows_f.append([name, np.sum(w[m]) / np.sum(w) * 100, np.sum(w[m & P['mega']]) / np.sum(w[P['mega']]) * 100,
+                           np.nanmedian(P['dry_years_pct'][m & P['mega']]) if (m & P['mega']).any() else np.nan])
+        lev = pd.DataFrame(rows_f, columns=['level', 'study_area_pct', 'megadrought_area_pct',
+                                            'megadrought_median_dry_years_pct'])
+        lev.to_csv(self.outdir + 'Slide_Figure1_best_levels.csv', index=False)
+        print(lev.round(1).to_string())
+        print('megadrought area: median mean SPEI 2000-24 =', round(np.median(P.loc[P['mega'], 'SPEI_post']), 2),
+              '| median % of years < -1 =', round(np.median(P.loc[P['mega'], 'dry_years_pct']), 1))
+        ## series: area-weighted mean and wet / dry area per year at the best scale
+        mean_best = pd.Series(np.sum(spei * w[:, None], axis=0) / np.sum(w), index=yrs)
+        wet = {t: np.array([np.sum(w[spei[:, k] > t]) / np.sum(w) * 100 for k in range(len(yrs))]) for t in (1, 1.5, 2)}
+        dry = {t: np.array([np.sum(w[spei[:, k] < -t]) / np.sum(w) * 100 for k in range(len(yrs))]) for t in (1, 1.5, 2)}
+        tab = pd.read_csv(self.area_csv)
+        tab = tab[(tab['group'] == 'All') & (tab['year'] >= yrs[0]) & (tab['year'] <= yrs[-1])]
+        rows = []
+        cmap_l = ListedColormap(plt.get_cmap('RdBu')(np.linspace(0.05, 0.75, len(self.level_bounds) + 1)))
+        ## 2026-12-01 (2nd): slide 5 = a on top over the full width (main panel); below b (dSPEI), c (mean SPEI
+        ##   2000-24) and d next to c (area per level of c); wet / dry area and dry-year share in the SI
+        with plt.rc_context(self.font):
+            ## 2026-12-01 (3rd): a on the left over both rows (less stretched, the step of 2000 shows), maps b over c
+            ##   on the right, d next to c
+            fig = plt.figure(figsize=(17, 7.8))   ## 2026-12-01: maps b, c larger than d
+            gsp = fig.add_gridspec(2, 4, width_ratios=[1.6, 1.35, 0.26, 0.4], height_ratios=[1, 1], wspace=0.38,
+                                   hspace=0.3)   ## column 2: room for the labels of d
+            ## a: SPEI time series
+            ax = fig.add_subplot(gsp[:, 0])
+            for sc in self.scales:
+                d = tab[tab['scale'] == sc].set_index('year').sort_index()['mean_SPEI']
+                if not d.empty:
+                    ax.plot(d.index, d.values, color=self.scale_colors[sc], lw=1.2, alpha=0.6, zorder=2)
+            ax.plot(mean_best.index, mean_best.values, color=self.best_color, lw=3.6, zorder=3)
+            self.trend_lines(ax, mean_best, self.best_color, rows, 'best scale', show_name=False)
+            tt = ax.texts[-1]   ## trend text inside a, upper right (empty after 2000), one period per line
+            tt.set_text(tt.get_text().replace('   ', '\n'))
+            tt.set_position((0.99, 0.86))
+            tt.set_ha('right')
+            tt.set_va('top')
+            ax.axhline(0, color='grey', lw=0.8)
+            ax.axvline(self.split, color='grey', lw=1.2, ls=':')
+            ax.set_xlim(yrs[0], yrs[-1])
+            ax.set_ylabel('SPEI (best scale)')
+            ax.text(0.995, 0.97, 'thin: SPEI 3-48 mo', transform=ax.transAxes, ha='right', va='top', fontsize=15,
+                    color='grey')
+            ax.spines[['top', 'right']].set_visible(False)
+            ax.set_xticks([1990, 2000, 2010, 2020])
+            ax.text(-0.12, 1.02, 'a', transform=ax.transAxes, fontsize=24, fontweight='bold', va='bottom')
+            ## b, d: maps
+            maps = [(gsp[0, 1], 'dSPEI', 'ΔSPEI, 2000-24 − 1982-99', 'b', np.arange(-2, 2.01, 0.5), plt.get_cmap('RdBu'),
+                     [-2, -1, 0, 1, 2]),
+                    (gsp[1, 1], 'SPEI_post', 'mean SPEI 2000-24', 'c', self.level_bounds, cmap_l, self.level_bounds)]
+            for g, col, title, L, bounds, cm, ticks in maps:
+                ax = fig.add_subplot(g, projection=ccrs.PlateCarree())
+                im = ax.imshow(self.pix_map(P, col), cmap=cm, norm=BoundaryNorm(bounds, cm.N, extend='both'),
+                               extent=self.extent, transform=ccrs.PlateCarree(), interpolation='nearest')
+                self.map_axes(ax, title, L)
+                cb = fig.colorbar(im, ax=ax, shrink=0.85, ticks=ticks, extend='both', pad=0.02)
+                cb.ax.tick_params(labelsize=self.map_fs)
+            ## f: area % per level of d (same colours, same order as the colour bar of d)
+            ax = fig.add_subplot(gsp[1, 3])
+            yv = np.arange(len(lev))
+            cols = [cmap_l(i) for i in [1, 2, 3, 4, 5, 6]]   ## the colours of these levels in d
+            ax.barh(yv, lev['study_area_pct'], color=cols, height=0.7, edgecolor='grey', linewidth=0.5)
+            for yy, v in zip(yv, lev['study_area_pct'].values):
+                ax.text(v + 1, yy, f'{v:.0f}%', va='center', fontsize=17)
+            ax.set_yticks(yv)
+            ax.set_yticklabels(lev['level'], fontsize=16)
+            ax.set_xlim(0, lev['study_area_pct'].max() * 1.45)
+            ax.set_xlabel('Area (%)')
+            ax.spines[['top', 'right']].set_visible(False)
+            ax.text(-0.75, 1.02, 'd', transform=ax.transAxes, fontsize=24, fontweight='bold', va='bottom')
+            self.save('Slide_Figure1_best', rows)
+        ## SI: wet / dry area per year at the best scale (was c of slide 5)
+        with plt.rc_context(self.font):
+            fig, ax = plt.subplots(figsize=(13, 4.5))
+            for (_, col), t in zip(self.wet_classes, (1, 1.5, 2)):
+                ax.bar(yrs, wet[t], width=0.8, color=col)
+            for (_, col), t in zip(self.dry_classes, (1, 1.5, 2)):
+                ax.bar(yrs, -dry[t], width=0.8, color=col)
+            ax.axhline(0, color='k', lw=0.8)
+            ax.axvline(self.split, color='grey', lw=1.2, ls=':')
+            ax.set_xlim(yrs[0] - 0.6, yrs[-1] + 0.6)
+            ax.set_ylim(-142, 132)
+            ax.set_yticks([-100, 0, 100])
+            ax.set_yticklabels(['100', '0', '100'])
+            ax.set_ylabel('Area (%)')
+            leg_w = ax.legend(handles=[mpatches.Patch(color=c, label=l) for (_, c), l in
+                                       zip(self.wet_classes, ['wet SPEI > 1', '> 1.5', '> 2'])],
+                              loc='upper right', ncol=3, frameon=False, fontsize=15, handlelength=1.0,
+                              columnspacing=0.8, handletextpad=0.4, borderaxespad=0.1)
+            ax.add_artist(leg_w)
+            ax.legend(handles=[mpatches.Patch(color=c, label=l) for (_, c), l in
+                               zip(self.dry_classes, ['dry SPEI < −1', '< −1.5', '< −2'])],
+                      loc='lower left', ncol=3, frameon=False, fontsize=15, handlelength=1.0,
+                      columnspacing=0.8, handletextpad=0.4, borderaxespad=0.1)
+            ax.spines[['top', 'right']].set_visible(False)
+            ax.set_title('wet / dry area per year (best SPEI scale)', loc='left', fontsize=self.trend_fs)
+            plt.savefig(self.outdir + 'Slide_FigureS_wet_dry_area_best.png', dpi=300, bbox_inches='tight')
+            plt.savefig(self.outdir + 'Slide_FigureS_wet_dry_area_best.pdf', bbox_inches='tight')
+            plt.close()
+        print('saved Slide_FigureS_wet_dry_area_best')
+        ## SI: % of the years 2000-24 with SPEI < -1
+        with plt.rc_context(self.font):
+            fig = plt.figure(figsize=(8, 6.3))
+            ax = fig.add_subplot(111, projection=ccrs.PlateCarree())
+            cm = plt.get_cmap('Spectral_r')
+            bounds = np.arange(0, 81, 10)
+            im = ax.imshow(self.pix_map(P, 'dry_years_pct'), cmap=cm, norm=BoundaryNorm(bounds, cm.N, extend='max'),
+                           extent=self.extent, transform=ccrs.PlateCarree(), interpolation='nearest')
+            self.map_axes(ax, '% of years 2000-24 with SPEI < −1 (best scale)')
+            cb = fig.colorbar(im, ax=ax, shrink=0.8, ticks=[0, 20, 40, 60, 80], extend='max', pad=0.03)
+            cb.ax.tick_params(labelsize=self.map_fs)
+            plt.savefig(self.outdir + 'Slide_FigureS_dry_years_best.png', dpi=300, bbox_inches='tight')
+            plt.savefig(self.outdir + 'Slide_FigureS_dry_years_best.pdf', bbox_inches='tight')
+            plt.close()
+        print('saved Slide_FigureS_dry_years_best')
+
+
 class Figure2(Slide_figure):
     ## vegetation: LAI and VOD time series with their change maps
     def __init__(self):
@@ -224,6 +387,10 @@ class Figure2(Slide_figure):
         self.vod_lookup = self.result2w + rf'04_water_carbon\VODCA_CXKu\lookup_0.25deg.csv'
         self.vod_pre = (1988, 1999)
         self.colors = {'SNU': '#2E7D32', 'GIMMS': '#5B9BD5', 'VOD CXKu': '#6D4C41'}
+        ## 2026-12-01: GIMMS muted (light grey, thinner): SNU is the main product, GIMMS only for support
+        self.gimms_muted = True
+        if self.gimms_muted:
+            self.colors['GIMMS'] = '#B5B5B5'
 
     def run(self):
         import cartopy.crs as ccrs
@@ -250,7 +417,7 @@ class Figure2(Slide_figure):
             ax = fig.add_subplot(gsp[0, 0])
             line_h0 = self.line_h
             self.line_h = line_h0 * 0.7   ## taller panel than the old layout: same line spacing in inches
-            ax.plot(lai['GIMMS'].index, lai['GIMMS'].values, color=self.colors['GIMMS'], lw=2.4)
+            ax.plot(lai['GIMMS'].index, lai['GIMMS'].values, color=self.colors['GIMMS'], lw=1.6 if self.gimms_muted else 2.4)
             ax.plot(lai['SNU'].index, lai['SNU'].values, color=self.colors['SNU'], lw=3)
             self.trend_lines(ax, lai['GIMMS'], self.colors['GIMMS'], rows, 'GIMMS', k=0)
             self.trend_lines(ax, lai['SNU'], self.colors['SNU'], rows, 'SNU', k=1)
@@ -575,6 +742,67 @@ class Figure3(Slide_figure):
         print('saved Slide_Figure3')
 
 
+class Figure3_sig(Figure3):
+    ## 2026-12-01: slide 3, how much of the West has LAI that follows SPEI from year to year; from the table of Figure3
+    ##   (best_scale_LAI_detrended.df, run Figure3 first); significant = best-scale r > 0 and p < 0.05 (n = 43 years)
+    ##   a  map of the best-scale r, significant positive pixels only (others grey)
+    ##   b  area % with a significant positive r, all and per vegetation group (dashed: all)
+    ## the best-scale map (Figure3) goes to the SI
+    def run(self):
+        import cartopy.crs as ccrs
+        from matplotlib.colors import BoundaryNorm, ListedColormap
+        d = T.load_df(self.table_dir + 'best_scale_LAI_detrended.df')
+        d['sig_pos'] = (d['r_max'] > 0) & (d['p_max'] < 0.05)
+        rows = []
+        for g in ['All'] + self.groups5:
+            m = np.ones(len(d), dtype=bool) if g == 'All' else (d['group5'] == g).values
+            w = d['area_weight'].values[m]
+            rows.append([g, int(m.sum()), w[d['sig_pos'].values[m]].sum() / w.sum() * 100,
+                         d['sig_pos'].values[m].mean() * 100, np.nanmedian(d['r_max'].values[m])])
+        tab = pd.DataFrame(rows, columns=['group', 'n_pix', 'sig_pos_area_pct', 'sig_pos_pixel_pct', 'median_r'])
+        tab.to_csv(self.table_dir + 'sig_positive_r_area.csv', index=False)
+        print(tab.round(2).to_string())
+        bounds = [0.3, 0.4, 0.5, 0.6, 0.7, 0.8]
+        cmap = ListedColormap(plt.get_cmap('RdBu')(np.linspace(0.6, 1.0, len(bounds) + 1)))
+        with plt.rc_context(self.font):
+            fig = plt.figure(figsize=(14, 5.2))
+            gs = fig.add_gridspec(1, 2, width_ratios=[1.35, 1], wspace=0.6)
+            ## a: best-scale r, significant positive pixels only
+            ax = fig.add_subplot(gs[0], projection=ccrs.PlateCarree())
+            ax.imshow(np.where(np.isfinite(self.pix_map(d, 'r_max')), 1., np.nan), cmap=ListedColormap([self.none_color]),
+                      extent=self.extent, transform=ccrs.PlateCarree(), interpolation='nearest')
+            arr = self.pix_map(d.assign(r_sig=np.where(d['sig_pos'], d['r_max'], np.nan)), 'r_sig')
+            im = ax.imshow(arr, cmap=cmap, norm=BoundaryNorm(bounds, cmap.N, extend='both'), extent=self.extent,
+                           transform=ccrs.PlateCarree(), interpolation='nearest')
+            self.map_axes(ax, 'r (LAI vs SPEI), p < 0.05; grey: n.s.', 'a')
+            cb = fig.colorbar(im, ax=ax, shrink=0.8, pad=0.03, ticks=bounds, extend='both')
+            cb.ax.tick_params(labelsize=self.map_fs)
+            ax_a = ax
+            ## b: area % with a significant positive r
+            ax = fig.add_subplot(gs[1])
+            t = tab.set_index('group').reindex(['All'] + self.groups5)
+            y = np.arange(len(t))[::-1]
+            ax.barh(y, t['sig_pos_area_pct'].values, color=cmap(4), height=0.7)
+            ax.axvline(t.loc['All', 'sig_pos_area_pct'], color='k', ls='--', lw=1.5)
+            for yy, v in zip(y, t['sig_pos_area_pct'].values):
+                ax.text(v + 1.5, yy, f'{v:.0f}%', va='center', fontsize=17)
+            ax.set_yticks(y)
+            ax.set_yticklabels(t.index, fontsize=17)
+            ax.set_xlim(0, 100)
+            ax.set_xlabel('Area with r > 0, p < 0.05 (%)')
+            ax.spines[['top', 'right']].set_visible(False)
+            ax.set_title('by vegetation type', loc='left', fontsize=self.map_fs + 4)
+            self.letter(ax, 'b')
+            fig.canvas.draw()
+            pm = ax_a.get_position()
+            pb = ax.get_position()
+            ax.set_position([pb.x0, pm.y0, pb.width, pm.height])
+            plt.savefig(self.outdir + 'Slide_Figure3_LAI_SPEI_sig_r.png', dpi=300, bbox_inches='tight')
+            plt.savefig(self.outdir + 'Slide_Figure3_LAI_SPEI_sig_r.pdf', bbox_inches='tight')
+            plt.close()
+        print('saved Slide_Figure3_LAI_SPEI_sig_r')
+
+
 class Figure4(Slide_figure):
     ## 2026-11-30: what sets the path under persistent drought, without the RF: area-weighted share of decoupled
     ##   (green) and coupled (brown) drought-affected pixels in 8 equal-count bins of one driver per panel, and the
@@ -623,7 +851,7 @@ class Figure4(Slide_figure):
         ax.set_ylim(0, 40)
         ax.set_xlim(right=ax.get_xlim()[1] + 0.45)
         ax.set_xlabel(lab)
-        ax.set_ylabel('coupled area (%)')
+        ax.set_ylabel('Lower area (%)')
         pd.DataFrame(rows, columns=['group', 'bin', 'LAI_pre_median', 'coupled_%', 'n']).to_csv(
             self.outdir + 'Slide_Figure4_d_groups.csv', index=False)
         print(pd.DataFrame(rows, columns=['group', 'bin', 'LAI_pre_median', 'coupled_%', 'n']).round(2).to_string())
@@ -656,7 +884,7 @@ class Figure4(Slide_figure):
                         ys[c].append(np.sum(w[m & (cls == c)]) / np.sum(w[m]) * 100)
                     bins_rows.append([v, k, xs[-1], ys['decoupled'][-1], ys['coupled'][-1], int(m.sum())])
                 for c in tot:
-                    ax.plot(xs, ys[c], color=self.cls_colors[c], lw=3.5, marker='o', ms=8, label=c)
+                    ax.plot(xs, ys[c], color=self.cls_colors[c], lw=3.5, marker='o', ms=8, label=CLASS_SHOW[c])
                     ax.axhline(tot[c], color=self.cls_colors[c], lw=1.2, ls=':')
                 if inv:
                     ax.invert_xaxis()   ## drier / larger loss to the right in every panel
@@ -688,7 +916,7 @@ class Figure4(Slide_figure):
                 for y in severe:
                     ax.axvspan(y - 0.5, y + 0.5, color='#F4A259', alpha=0.25, lw=0)
                 for c in self.cls_colors:
-                    ax.plot(ts[c].index, ts[c].values, color=self.cls_colors[c], lw=2.8, label=c)
+                    ax.plot(ts[c].index, ts[c].values, color=self.cls_colors[c], lw=2.8, label=CLASS_SHOW[c])
                 ax.axhline(0, color='grey', lw=0.8)
                 ax.axvline(self.split, color='grey', lw=1.2, ls=':')
                 ax.set_xlim(self.years[0], self.years[-1])
@@ -826,7 +1054,7 @@ class Figure6(Figure5):
             ax = fig.add_subplot(gsp[0, 0], projection=ccrs.PlateCarree())
             Dr = D[np.isin(cls, ['decoupled', 'resistant'])]
             self.class_map(fig, ax, Dr, 'lai_cls', self.lai_names, self.lai_cols,
-                           f'decoupled + resistant: LAI trend {self.split}-{self.years[-1]}', 'a')
+                           f'Higher + Unchanged: LAI trend {self.split}-{self.years[-1]}', 'a')
             ## b
             ax = fig.add_subplot(gsp[0, 2])
             yy = 0.
@@ -847,8 +1075,9 @@ class Figure6(Figure5):
                     yl.append('SPEI no trend' if st == 'no trend' else 'SPEI drying')
                     yy -= 1
                 ## class name above its two bars (2026-12-01: was left of the axis, ran into a)
-                ax.text(0, yy + 2.55, c, color=self.cls_colors[c], fontsize=18, fontweight='bold', va='bottom', ha='left')
+                ax.text(0, yy + 2.55, CLASS_SHOW[c], color=self.cls_colors[c], fontsize=18, fontweight='bold', va='bottom', ha='left')
                 yy -= 0.8
+            ax.set_ylim(-7.2, 1.4)   ## 2026-12-01: room for the first class name under the panel title
             ax.set_yticks(yt)
             ax.set_yticklabels(yl, fontsize=14)
             ax.tick_params(axis='y', length=0, pad=8)
@@ -874,9 +1103,9 @@ class Figure6(Figure5):
             ax.set_xlabel('browning (% of the class)')
             ax.spines[['top', 'right']].set_visible(False)
             import matplotlib.patches as mpatches
-            ax.legend(handles=[mpatches.Patch(color=self.cls_colors[c], label=c) for c in ['decoupled', 'resistant']],
+            ax.legend(handles=[mpatches.Patch(color=self.cls_colors[c], label=CLASS_SHOW[c]) for c in ['decoupled', 'resistant']],
                       frameon=False, fontsize=15, loc='lower right')
-            ax.set_title('browning within decoupled / resistant', loc='left', fontsize=self.trend_fs)
+            ax.set_title('browning within Higher / Unchanged', loc='left', fontsize=self.trend_fs)
             ax.text(-0.02, 1.02, 'c', transform=ax.transAxes, fontsize=24, fontweight='bold', va='bottom', ha='right')
             plt.savefig(self.outdir + 'Slide_Figure6.png', dpi=300, bbox_inches='tight')
             plt.savefig(self.outdir + 'Slide_Figure6.pdf', bbox_inches='tight')
@@ -885,6 +1114,82 @@ class Figure6(Figure5):
         out.to_csv(self.outdir + 'Slide_Figure6_shares.csv', index=False)
         print(out.round(1).to_string())
         print('saved Slide_Figure6')
+
+
+class Figure6_simple(Figure6):
+    ## 2026-12-01: slide 10, simpler version of Figure6 (kept): what LAI did within 2000-2024 in each class
+    ##   megadrought pixels (definition C, best scale) <- decoupling_LAI_SPEI_trend_best.df
+    ##   a map: all megadrought pixels coloured by the SNU GS LAI trend 2000-2024 (p < 0.05)
+    ##   b browning (% of area) by vegetation type x class, All on top (2026-12-01: heat map; the class bars dropped)
+    ## 2026-12-01: browning stands out (strong colour, first in each bar, light greening / no trend); c sorted,
+    ##   forest-type bars (the largest share) in the strong colour, the others light
+    ## output: Slide_Figure6_simple.png / .pdf, Slide_Figure6_simple_shares.csv
+    def run(self):
+        import cartopy.crs as ccrs
+        D = T.load_df(self.trend_dff)
+        D['lai_cls'] = D['trend'].map({'increasing': 'greening', 'no trend': 'no trend', 'declining': 'browning'})
+        D = D[D['class'].isin(['decoupled', 'resistant', 'coupled'])]
+        cls = D['class'].values
+        rows = []
+        cols_hl = ['#A6DBA0', '#EBEBEB', '#B35806']   ## greening light, no trend light grey, browning strong
+        with plt.rc_context(self.font):
+            fig = plt.figure(figsize=(14.5, 6.6))
+            gsp = fig.add_gridspec(1, 3, width_ratios=[1.2, 0.35, 1.25], wspace=0.1)   ## column 1: room for the row names of b   ## 2026-12-01: column 1 for the
+            ##   class names of b (ran into a), column 3 for the % of b
+            ## a: map
+            ax = fig.add_subplot(gsp[0, 0], projection=ccrs.PlateCarree())
+            self.class_map(fig, ax, D, 'lai_cls', self.lai_names, cols_hl,
+                           f'LAI trend {self.split}-{self.years[-1]}', 'a')
+            ## (2026-12-01: the bars of b dropped, the All row of the heat map carries them)
+            order = ['decoupled', 'resistant', 'coupled']
+            ## b (2026-12-01; was c): browning (% of area) for vegetation type x class, the gradient Higher -> Unchanged -> Lower;
+            ##   cells with fewer than min_n pixels: grey number with *
+            from matplotlib.colors import BoundaryNorm, ListedColormap
+            min_n = 100
+            rows_c = ['All'] + self.groups5
+            v = np.full((len(rows_c), len(order)), np.nan)
+            nn = np.zeros((len(rows_c), len(order)), dtype=int)
+            for ii, g in enumerate(rows_c):
+                mg = np.ones(len(D), dtype=bool) if g == 'All' else (D['group'].values == g)
+                for jj, c in enumerate(order):
+                    m = mg & (cls == c)
+                    nn[ii, jj] = int(m.sum())
+                    v[ii, jj] = self.share(D, m, 'lai_cls', 'browning')
+                    rows.append(['c', c, g, v[ii, jj]])
+            ax = fig.add_subplot(gsp[0, 2])
+            bounds = [0, 5, 10, 20, 30, 40, 50, 60, 80]
+            cm = ListedColormap(plt.get_cmap('YlOrBr')(np.linspace(0.05, 0.9, len(bounds) - 1)))
+            ax.imshow(v, cmap=cm, norm=BoundaryNorm(bounds, cm.N), aspect='auto')
+            for ii in range(v.shape[0]):
+                for jj in range(v.shape[1]):
+                    small = nn[ii, jj] < min_n
+                    ax.text(jj, ii, f'{v[ii, jj]:.0f}' + ('*' if small else ''), ha='center', va='center',
+                            fontsize=19, fontweight='normal' if small else 'bold',
+                            color='grey' if small else ('white' if v[ii, jj] >= 40 else 'black'))
+            ax.axhline(0.5, color='white', lw=4)   ## All apart from the vegetation rows
+            ax.set_xticks(range(len(order)))
+            ax.set_xticklabels([CLASS_SHOW[c] for c in order], fontsize=17)
+            ax.xaxis.tick_top()
+            for t, c in zip(ax.xaxis.get_major_ticks(), order):   ## class names on top, in the class colours
+                t.label2.set_color(self.cls_colors[c])
+                t.label2.set_fontweight('bold')
+            ax.set_yticks(range(len(rows_c)))
+            ax.set_yticklabels([g.replace('Grass ', 'Grass\n') for g in rows_c], fontsize=18)
+            ax.get_yticklabels()[0].set_fontweight('bold')
+            ax.tick_params(length=0)
+            for sp in ax.spines.values():
+                sp.set_visible(False)
+            ax.set_title('Browning (% of area)', loc='left', fontsize=self.trend_fs + 3, fontweight='bold', pad=42)
+            ax.text(0, -0.08, f'* fewer than {min_n} pixels', transform=ax.transAxes, fontsize=14, color='grey', va='top')
+            ax.text(-0.42, 1.13, 'b', transform=ax.transAxes, fontsize=24, fontweight='bold', va='bottom')
+            plt.savefig(self.outdir + 'Slide_Figure6_simple.png', dpi=300, bbox_inches='tight')
+            plt.savefig(self.outdir + 'Slide_Figure6_simple.pdf', bbox_inches='tight')
+            plt.close()
+        out = pd.DataFrame(rows, columns=['panel', 'class', 'item', 'area_%'])
+        out.to_csv(self.outdir + 'Slide_Figure6_simple_shares.csv', index=False)
+        print(out.round(1).to_string())
+        print('saved Slide_Figure6_simple')
+
 
 
 class Figure7(Slide_figure):
@@ -989,12 +1294,165 @@ class Figure7(Slide_figure):
         print('saved Slide_Figure7')
 
 
+class Figure8(Slide_figure):
+    ## 2026-12-01: slide after the decoupling slide: did leaf area rise because more ground is covered (fcover) or
+    ##   because the covered ground is leafier (LAI per unit cover)?
+    ##   LAI = fcover x LAI_veg  ->  dln LAI = dln fcover + dln LAI_veg (exact with the period means)
+    ##   fcover = RAP AFG + PFG + SHR + TRE (% of the 0.05 deg cell; RAP masked area counts as 0 in the cell mean, a
+    ##     fixed dilution that cancels in the log ratio; not 100 - BGR for that reason)
+    ##   periods: 1986-1999 (RAP starts in 1986; the classes use 1982-1999) and 2000-2024; >= 8 / >= 18 RAP years
+    ##   pixels: decoupled / resistant / coupled of the best-scale classes (definition C) <- decoupling_regions_best.df
+    ##   a  area-weighted mean dln LAI (diamond) split into dln fcover and dln LAI_veg, per class (100 x ln, ~%)
+    ##   b  the same for the decoupled pixels by vegetation group (pale: fewer than 100 pixels)
+    ##   c  change of each cover type relative to the total cover before 2000 (% of fcover_pre), per class
+    ## output: {R2}\00_overview\slides\Slide_Figure8.png / .pdf, Slide_Figure8_fcover.csv;
+    ##   per pixel: {R2}\03_response\decoupling_regions\best_scale\fcover\fcover_decomposition_best.df
+    def __init__(self):
+        super().__init__()
+        self.rap_dff = result_root + rf'\Dataframe\RAP\RAP_cover.df'
+        self.classes_dff = self.result2w + rf'03_response\decoupling_regions\best_scale\decoupling_regions_best.df'
+        self.fc_dir = self.result2w + rf'03_response\decoupling_regions\best_scale\fcover\\'
+        T.mk_dir(self.fc_dir, force=True)
+        self.pre, self.post = (1986, 1999), (2000, 2024)
+        self.min_pre, self.min_post = 8, 18
+        self.types = [('AFG', 'annual herb', '#EBA14A'), ('PFG', 'perennial herb', '#4DAC26'),
+                      ('SHR', 'shrub', '#A6611A'), ('TRE', 'tree', '#1B5E20')]
+        self.classes = ['decoupled', 'resistant', 'coupled']
+        self.groups5 = ['Forest', 'Shrub', 'Grass annual', 'Grass perennial', 'Savanna']
+        self.part_colors = {'dln_fc': '#E08214', 'dln_LAIv': '#1B7837'}
+        self.part_names = {'dln_fc': 'fcover', 'dln_LAIv': 'LAI per cover'}
+        self.min_n = 100
+
+    def decompose(self):
+        reg = T.load_df(self.classes_dff)
+        reg = reg[reg['class'].isin(self.classes)]
+        out = reg[['lon', 'lat', 'area_weight', 'group', 'class']].copy()
+        years = np.arange(self.pre[0], self.post[1] + 1)
+        m_pre, m_post = years <= self.pre[1], years >= self.post[0]
+        lai = self.load()
+        L = lai.pivot_table(index='pix', columns='year', values='growing_LAI').reindex(index=out.index,
+                                                                                      columns=years).values
+        del lai
+        rap = T.load_df(self.rap_dff)
+        rap = rap[rap['pix'].isin(set(out.index))]
+        ok = np.isfinite(L).all(axis=1)
+        pre_k, post_k = {}, {}
+        for c, _, _ in self.types:
+            arr = rap.pivot_table(index='pix', columns='year', values=f'RAP_{c}').reindex(index=out.index,
+                                                                                         columns=years).values
+            ok &= (np.isfinite(arr[:, m_pre]).sum(axis=1) >= self.min_pre) & \
+                  (np.isfinite(arr[:, m_post]).sum(axis=1) >= self.min_post)
+            with np.errstate(invalid='ignore'):
+                pre_k[c], post_k[c] = np.nanmean(arr[:, m_pre], axis=1), np.nanmean(arr[:, m_post], axis=1)
+        del rap
+        fc_pre, fc_post = sum(pre_k.values()), sum(post_k.values())
+        lai_pre, lai_post = np.nanmean(L[:, m_pre], axis=1), np.nanmean(L[:, m_post], axis=1)
+        with np.errstate(invalid='ignore', divide='ignore'):
+            out['LAI_pre'], out['fc_pre'], out['fc_post'] = lai_pre, fc_pre, fc_post
+            out['dln_LAI'] = 100 * np.log(lai_post / lai_pre)
+            out['dln_fc'] = 100 * np.log(fc_post / fc_pre)
+            out['dln_LAIv'] = out['dln_LAI'] - out['dln_fc']
+            for c, _, _ in self.types:
+                out[f'rel_d{c}'] = 100 * (post_k[c] - pre_k[c]) / fc_pre
+        ok &= (fc_pre >= 1) & (lai_pre > 0) & np.isfinite(out['dln_LAI'].values) & np.isfinite(out['dln_fc'].values)
+        print('pixels:', len(out), '| with LAI and RAP in both periods:', int(ok.sum()))
+        out = out[ok]
+        T.save_df(out, self.fc_dir + 'fcover_decomposition_best.df')
+        return out
+
+    def wmean(self, d, col):
+        v, w = d[col].values, d['area_weight'].values
+        return np.sum(v * w) / np.sum(w) if len(d) else np.nan
+
+    def table(self, D):
+        cols = ['dln_LAI', 'dln_fc', 'dln_LAIv'] + [f'rel_d{c}' for c, _, _ in self.types]
+        rows = []
+        for g in ['All'] + self.groups5:
+            for k in self.classes:
+                d = D[(D['class'] == k) & ((D['group'] == g) if g != 'All' else True)]
+                if len(d) == 0:
+                    continue
+                w = d['area_weight'].values
+                cover_led = np.sum(w[np.abs(d['dln_fc'].values) > np.abs(d['dln_LAIv'].values)]) / w.sum() * 100
+                rows.append([g, k, len(d)] + [self.wmean(d, c) for c in cols] + [cover_led])
+        tab = pd.DataFrame(rows, columns=['group', 'class', 'n_pix'] + cols + ['area_pct_cover_larger'])
+        tab.to_csv(self.outdir + 'Slide_Figure8_fcover.csv', index=False)
+        print(tab.round(1).to_string())
+        return tab
+
+    def split_bars(self, ax, t, labels, pale):
+        x = np.arange(len(t))
+        for j, part in enumerate(['dln_fc', 'dln_LAIv']):
+            for i in range(len(t)):
+                ax.bar(x[i] + (j - 0.5) * 0.36, t[part].values[i], width=0.36, color=self.part_colors[part],
+                       alpha=0.35 if pale[i] else 1, label=self.part_names[part] if i == 0 else None)
+        ax.scatter(x, t['dln_LAI'].values, marker='D', s=110, color='k', zorder=5, label='total LAI')
+        ax.axhline(0, color='k', lw=1)
+        ax.set_xticks(x)
+        ax.set_xticklabels(labels, rotation=0)
+        ax.spines[['top', 'right']].set_visible(False)
+
+    def run(self):
+        D = self.decompose()
+        tab = self.table(D)
+        with plt.rc_context(self.font):
+            fig = plt.figure(figsize=(17, 6.3))
+            gs = fig.add_gridspec(1, 3, width_ratios=[1.25, 1.7, 1.35], wspace=0.45)
+            ## a: per class
+            ax = fig.add_subplot(gs[0])
+            t = tab[tab['group'] == 'All'].set_index('class').reindex(self.classes)
+            self.split_bars(ax, t, [CLASS_SHOW[c] for c in self.classes], [False] * 3)
+            ax.set_ylabel('change 2000-24 vs 1986-99 (%)')
+            ax.set_title('by class', loc='left', fontsize=self.map_fs + 4)
+            ax.tick_params(axis='x', labelsize=15)
+            self.letter(ax, 'a')
+            ax_a = ax
+            ## b: decoupled by vegetation group
+            ax = fig.add_subplot(gs[1], sharey=ax_a)
+            t = tab[(tab['class'] == 'decoupled') & (tab['group'] != 'All')].set_index('group').reindex(self.groups5)
+            self.split_bars(ax, t, ['Forest', 'Shrub', 'Annual\ngrass', 'Perenn.\ngrass', 'Savanna'],
+                            (t['n_pix'] < self.min_n).values)
+            ax.set_title('Higher, by vegetation type', loc='left', fontsize=self.map_fs + 4)
+            ax.tick_params(axis='x', labelsize=15)
+            ax.legend(frameon=False, fontsize=15, loc='upper center', bbox_to_anchor=(0.5, -0.2), ncol=3,
+                      handlelength=1.2, columnspacing=1)
+            self.letter(ax, 'b')
+            ## c: which cover type, per class
+            ax = fig.add_subplot(gs[2])
+            t = tab[tab['group'] == 'All'].set_index('class').reindex(self.classes)
+            x = np.arange(len(self.classes))
+            for j, (c, name, col) in enumerate(self.types):
+                ax.bar(x + (j - 1.5) * 0.2, t[f'rel_d{c}'].values, width=0.2, color=col, label=name)
+            ax.axhline(0, color='k', lw=1)
+            ax.set_xticks(x)
+            ax.set_xticklabels([CLASS_SHOW[c] for c in self.classes], fontsize=15)
+            ax.set_ylabel('\u0394 cover (% of cover pre)')
+            ax.spines[['top', 'right']].set_visible(False)
+            ax.legend(frameon=False, fontsize=15, loc='upper center', bbox_to_anchor=(0.5, -0.2), ncol=2,
+                      handlelength=1.2, columnspacing=1)
+            ax.set_title('which cover type', loc='left', fontsize=self.map_fs + 4)
+            self.letter(ax, 'c')
+            plt.savefig(self.outdir + 'Slide_Figure8.png', dpi=300, bbox_inches='tight')
+            plt.savefig(self.outdir + 'Slide_Figure8.pdf', bbox_inches='tight')
+            plt.close()
+        print('saved Slide_Figure8')
+
+
 def main():
     # Figure1().run()   ## 2026-11-30: legend of the wet / dry classes in c, outside the bars (done)
     # Figure2().run()   ## 2026-11-30: 2 x 2; smaller dLAI distribution inset (done)
     # Figure5().run()   ## 2026-11-30: SPEI and LAI trends 2000-2024 of the drought-affected pixels, by group
     # Figure6().run()   ## 2026-12-01: what became of the decoupled and resistant areas
-    Figure7().run()   ## 2026-12-01: NEE of the drought-affected area after 2000 (median)
+    # Figure7().run()   ## 2026-12-01: NEE of the drought-affected area after 2000 (median)
+    # Figure2().run()   ## 2026-12-01: rerun with GIMMS muted
+    # Figure3_sig().run()   ## 2026-12-01: slide 3, significant positive LAI-SPEI r (best-scale map to the SI) (done)
+    # Figure8().run()   ## 2026-12-01: LAI change split into fcover and LAI per cover (RAP), slide after decoupling (done)
+    ## 2026-12-01: class names on the figures -> Higher / Unchanged / Lower (CLASS_SHOW)
+    # Figure4().run()
+    # Figure8().run()
+    # Figure6().run()   ## 2026-12-01: class name clear of the title in b (done)
+    # Figure1_best().run()   ## 2026-12-01: slide 5 = a on top, then maps b, c and bars d; wet / dry area and dry years to the SI (done)
+    Figure6_simple().run()   ## 2026-12-01: slide 10, LAI trend within each class, simpler than Figure6
     # Figure4().run()   ## 2026-11-30: drivers (2026-12-01: d by vegetation group) of decoupled / coupled shown as binned shares + class LAI series
     # Figure3().run()   ## 2026-11-28 (done)
 

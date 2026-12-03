@@ -414,6 +414,10 @@ class Decoupling_regions_best(Decoupling_regions):
         self.class_names = ['decoupled', 'resistant', 'coupled', 'not dry', 'no response']
         self.class_labels = ['decoupled: dry, LAI up', 'resistant: dry, LAI no change', 'coupled: dry, LAI down',
                              'not (significantly) drier after 2000', 'no response (r ≤ 0 at every scale)']
+        ## 2026-12-01: names shown on the figures (class values in the df stay decoupled / resistant / coupled)
+        self.class_labels = ['Higher: megadrought, LAI up', 'Unchanged: megadrought, LAI no change',
+                             'Lower: megadrought, LAI down', 'not (significantly) drier after 2000',
+                             'no response (r ≤ 0 at every scale)']
         self.class_colors = ['#4DAC26', '#E6AB02', '#A6611A', '#D9D9D9', '#737373']
         self.groups5 = ['Forest', 'Shrub', 'Grass annual', 'Grass perennial', 'Savanna']
         self.veg_colors = ['#1B7837', '#8C510A', '#FDD835', '#9CCC65', '#E08E45']
@@ -610,7 +614,7 @@ class Decoupling_regions_best(Decoupling_regions):
             ## a: classes
             ax = fig.add_axes([0.08, 0.50, 0.36, 0.44], projection=ccrs.PlateCarree())
             code = pd.Series(range(len(show)), index=show).loc[df['class'].values].values
-            draw_map(ax, code.astype(float), self.class_colors[:4], 'a  decoupling (best SPEI scale)')
+            draw_map(ax, code.astype(float), self.class_colors[:4], 'a  LAI after vs before 2000 (best SPEI scale)')
             ax.legend(handles=[mpatches.Patch(color=c, label=n) for c, n in zip(self.class_colors[:4], self.class_labels[:4])],
                       loc='upper left', bbox_to_anchor=(0.0, -0.07), ncol=2, frameon=False, fontsize=17,
                       handlelength=1.2, columnspacing=1.0)
@@ -669,7 +673,7 @@ class Decoupling_regions_best(Decoupling_regions):
             ax.set_yticks(range(len(self.groups)))
             ax.set_yticklabels(self.groups, fontsize=17)
             ax.set_xlabel(f'mean SPEI 2000-2024 (* n < {self.min_n_tier})')
-            ax.set_title('d  decoupled (%)', loc='left', fontweight='bold')
+            ax.set_title('d  Higher (%)', loc='left', fontweight='bold')
             cb = fig.colorbar(im, ax=ax, pad=0.03, fraction=0.05, ticks=bounds)
             cb.ax.tick_params(labelsize=14)
             ## e: state change matrix (2026-11-28)
@@ -692,6 +696,40 @@ class Decoupling_regions_best(Decoupling_regions):
             plt.savefig(self.outdir + 'Fig_decoupling_regions_best.pdf', bbox_inches='tight')
             plt.close()
         print('saved Fig_decoupling_regions_best')
+        ## 2026-12-01: slide version (slide 8): a = class map, b = area by vegetation type, larger fonts
+        font_s = dict(font)
+        font_s.update({'font.size': 24, 'axes.labelsize': 24, 'xtick.labelsize': 22, 'ytick.labelsize': 22})
+        with plt.rc_context(font_s):
+            fig = plt.figure(figsize=(14, 7.6))
+            ax = fig.add_axes([0.06, 0.24, 0.52, 0.70], projection=ccrs.PlateCarree())
+            code = pd.Series(range(len(show)), index=show).loc[df['class'].values].values
+            draw_map(ax, code.astype(float), self.class_colors[:4], 'a  LAI after vs before 2000')
+            ax.legend(handles=[mpatches.Patch(color=c, label=n) for c, n in
+                               zip(self.class_colors[:4], ['Higher', 'Unchanged', 'Lower', 'not megadrought'])],
+                      loc='upper left', bbox_to_anchor=(0.0, -0.09), ncol=4, frameon=False, fontsize=21,
+                      handlelength=1.1, columnspacing=1.0, handletextpad=0.4)
+            ax = fig.add_axes([0.75, 0.30, 0.24, 0.58])
+            t = tab.reindex(self.groups)
+            y = np.arange(len(t))[::-1]
+            left = np.zeros(len(t))
+            for c, col in zip(show, self.class_colors[:4]):
+                vv = t[f'{c}_%'].values
+                ax.barh(y, vv, left=left, color=col, height=0.75, edgecolor='white', linewidth=0.5)
+                for yy, l0, x in zip(y, left, vv):
+                    if x >= 10:
+                        ax.text(l0 + x / 2, yy, f'{x:.0f}', ha='center', va='center', fontsize=19,
+                                color='black' if c in ['not dry', 'resistant'] else 'white')
+                left += vv
+            ax.set_yticks(y)
+            ax.set_yticklabels([g.replace('Grass ', 'Grass\n') for g in t.index], fontsize=21)
+            ax.set_xlim(0, 100)
+            ax.set_xticks([0, 50, 100])
+            ax.set_xlabel('Area (%)')
+            ax.set_title('b  by vegetation type', loc='left', fontweight='bold', fontsize=24)
+            ax.spines[['top', 'right']].set_visible(False)
+            plt.savefig(self.outdir + 'Slide_decoupling_regions_best.png', dpi=300, bbox_inches='tight')
+            plt.close()
+        print('saved Slide_decoupling_regions_best')
 
 
 class Decoupling_LAI_trend_best(Decoupling_LAI_trend):
@@ -778,7 +816,8 @@ class Decoupling_LAI_trend_best(Decoupling_LAI_trend):
                 ax.set_xlabel(f'LAI trend {self.split}-{self.years[-1]}')
                 if kk == 0:
                     ax.set_ylabel(f'SPEI trend {self.split}-{self.years[-1]}')
-                ax.set_title(f'{"abc"[kk]}  {c}', loc='left', fontweight='bold')
+                ax.set_title(f'{"abc"[kk]}  {dict(decoupled="Higher", resistant="Unchanged", coupled="Lower")[c]}',
+                             loc='left', fontweight='bold')   ## 2026-12-01: class names
             cb = fig.colorbar(im, ax=axs, shrink=0.8, pad=0.02, ticks=bounds)
             cb.set_label('area % of the class')
             plt.savefig(self.outdir + f'Fig_SPEI_LAI_trend_{self.scale}.png', dpi=300, bbox_inches='tight')
@@ -916,7 +955,10 @@ def main():
     # Decoupling_LAI_trend_best().run()   ## 2026-11-28: LAI trend 2000-2024 in the best-scale classes
     # Decoupling_LAI_trend_best().spei_trend_veg_figure()   ## 2026-11-28: from the csv of run(), fast
     # Decoupling_regions_best().figure_saved()   ## 2026-11-30: diverging colours in d, from the saved files, fast
-    Decoupling_LAI_trend_best().spei_trend_all_figure()   ## 2026-11-30: LAI labels greening / browning, from the csv
+    # Decoupling_LAI_trend_best().spei_trend_all_figure()   ## 2026-11-30: LAI labels greening / browning, from the csv
+    ## 2026-12-01: class names on the figures -> Higher / Unchanged / Lower, both from the saved files, fast
+    Decoupling_regions_best().figure_saved()   ## 2026-12-01: + slide version Slide_decoupling_regions_best.png
+    # Decoupling_LAI_trend_best().spei_trend_all_figure()   ## (done)
 
 
 if __name__ == '__main__':
