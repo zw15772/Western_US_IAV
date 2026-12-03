@@ -865,6 +865,29 @@ class Decoupling_drivers_best(Decoupling_drivers_selected):
             for f, lab in [('burn_pre', 'burned fraction 1984-1999'), ('burn_post', 'burned fraction 2000-2024')]:
                 self.group_dic[f] = 'fire'
                 self.label_dic[f] = lab
+        ## 2026-12-03: driver names for the talk: baseline (before the megadrought) with its period, changes with Δ
+        self.label_dic.update({
+            'LAI_pre': 'Mean LAI (1982–1999)', 'AI_pre': 'Mean P/PET (1982–1999)',
+            'summerP_share': 'Monsoon dependence (1982–1999)', 'snow_share': 'Snow dependence (1982–1999)',
+            'TRE_pre': 'Tree cover (1986–1999, %)', 'SHR_pre': 'Shrub cover (1986–1999, %)',
+            'PFG_pre': 'Perennial herb cover (1986–1999, %)', 'AFG_pre': 'Annual herb cover (1986–1999, %)',
+            'dP_GS': 'ΔP in GS (%)', 'dP_ant': 'ΔP before GS (%)',   ## GS = growing season (defined on the slide)
+            'dT': 'ΔTmax (°C)', 'SPEI_trend': 'SPEI trend 2000–2024 (/decade)', 'AWC': 'Soil AWC 0–100 cm (mm)',
+            'burn_pre': 'Burned fraction (1984–1999)', 'burn_post': 'Burned fraction (2000–2024)'})
+        ## 2026-12-03: monsoon and snow dependence as climatology of all years (1982-2024), not 1982-1999 only
+        self.seasonality_all = True
+        if self.seasonality_all:
+            sw = {'summerP_share': 'summerP_share_all', 'snow_share': 'snow_share_all'}
+            for k in list(self.set_dic):
+                self.set_dic[k] = [sw.get(f, f) for f in self.set_dic[k]]
+            self.group_dic.update({'summerP_share_all': 'seasonality', 'snow_share_all': 'seasonality'})
+            self.label_dic.update({'summerP_share_all': 'Jul–Sep P share',   ## 2026-12-03: no period (all years); back to the original name
+                                   'snow_share_all': 'Snow dependence'})
+        ## 2026-12-03: model B classifier: 'xgb' (XGBoost, fast; SHAP = log-odds from pred_contribs) or 'rf'
+        self.model = 'xgb'   ## 2026-12-03: XGBoost for slide 9 (RF run kept for comparison: model = 'rf')
+        self.xgb_params = dict(n_estimators=600, max_depth=6, learning_rate=0.05, subsample=0.8, colsample_bytree=0.8,
+                               min_child_weight=5, tree_method='hist', n_jobs=-1, random_state=0)
+        self.B_tag = '_xgb' if self.model == 'xgb' else ''   ## output names of model B
 
     def run(self):
         if not os.path.isfile(self.drivers_dff):
@@ -915,6 +938,33 @@ class Decoupling_drivers_best(Decoupling_drivers_selected):
               int((df['burn_post'] > 0.1).sum()), 'pixels')
         return df
 
+    def complete(self, df, feats, name):
+        ## 2026-12-03: add the all-years monsoon / snow dependence when a driver set asks for them
+        need = [f for f in ['summerP_share_all', 'snow_share_all'] if f in feats and f not in df.columns]
+        if need:
+            cache = T.load_df(self.drivers_dff)
+            if any(f not in cache.columns for f in need):
+                cache = self.add_seasonality_all(cache)
+            df = df.copy()
+            for f in need:
+                df[f] = cache[f].reindex(df.index).values
+        return super().complete(df, feats, name)
+
+    def add_seasonality_all(self, df):
+        ## 2026-12-03: Jul-Sep share of P and snow share of P (months with Tmax < snow_tmax) over 1982-2024,
+        ##   TerraClimate ppt / tmax, saved to the driver cache
+        pix_list = list(df.index)
+        ppt = self.monthly('ppt', pix_list)
+        tmax = self.monthly('tmax', pix_list)
+        p_tot = ppt.sum(axis=(1, 2))
+        df['summerP_share_all'] = ppt[:, :, 6:9].sum(axis=(1, 2)) / p_tot
+        df['snow_share_all'] = np.where(tmax < self.snow_tmax, ppt, 0).sum(axis=(1, 2)) / p_tot
+        for a, b in [('summerP_share', 'summerP_share_all'), ('snow_share', 'snow_share_all')]:
+            print(b, '| Spearman r with the 1982-1999 version:',
+                  np.round(pd.Series(df[a].values).corr(pd.Series(df[b].values), method='spearman'), 3))
+        T.save_df(df, self.drivers_dff)
+        return df
+
     def run_B(self):
         ## 2026-12-01: model B (decoupled vs coupled) as the main driver figure: classifier on all decoupled + coupled
         ##   pixels (same RF settings as run(); drivers with the fire split), block-CV AUC (1 deg blocks, 5 folds),
@@ -934,33 +984,47 @@ class Decoupling_drivers_best(Decoupling_drivers_selected):
         X = d[feats].values.astype(float)
         y = (d['class'].values == 'decoupled').astype(int)
         w = d['area_weight'].values.astype(float)
-        rf = RandomForestClassifier(class_weight='balanced', **self.rf_params)
+        ## 2026-12-03: XGBoost or RF; XGBoost balances the classes with the sample weights (RF: class_weight)
+        if self.model == 'xgb':
+            from xgboost import XGBClassifier
+            rf = XGBClassifier(eval_metric='logloss', **self.xgb_params)
+            w_fit = w * np.where(y == 1, w.sum() / (2 * w[y == 1].sum()), w.sum() / (2 * w[y == 0].sum()))
+        else:
+            rf = RandomForestClassifier(class_weight='balanced', **self.rf_params)
+            w_fit = w
         ## 2026-12-01: block-CV AUC recomputed here (drivers changed: fire split)
         from sklearn.metrics import roc_auc_score
-        auc = roc_auc_score(y, self.oof(rf, X, y, w, self.blocks(d), proba=True), sample_weight=w)
-        rf.fit(X, y, sample_weight=w)
-        pick, sv = self.shap_values(rf, X, classifier=True)
-        np.savez(self.outdir + f'decoupling_RF_B_shap_{self.scale}.npz', X=X[pick], sv=sv, feats=np.array(feats),
+        t0 = time.time()
+        auc = roc_auc_score(y, self.oof(rf, X, y, w_fit, self.blocks(d), proba=True), sample_weight=w)
+        rf.fit(X, y, sample_weight=w_fit)
+        if self.model == 'xgb':
+            import xgboost
+            pick = np.random.default_rng(0).choice(len(X), size=min(self.n_shap, len(X)), replace=False)
+            sv = rf.get_booster().predict(xgboost.DMatrix(X[pick]), pred_contribs=True)[:, :-1]
+        else:
+            pick, sv = self.shap_values(rf, X, classifier=True)
+        print(f'model B ({self.model}): fit + SHAP {time.time() - t0:.0f} s')
+        np.savez(self.outdir + f'decoupling_RF_B_shap_{self.scale}{self.B_tag}.npz', X=X[pick], sv=sv, feats=np.array(feats),
                  y=y[pick])
         imp = np.abs(sv).mean(axis=0)
         res = pd.DataFrame({'driver': feats, 'kind': [self.kind(f) for f in feats], 'SHAP_%': imp / imp.sum() * 100})
         res = res.sort_values('SHAP_%', ascending=False).reset_index(drop=True)
-        res.to_csv(self.outdir + f'decoupling_RF_B_main_{self.scale}.csv', index=False)
+        res.to_csv(self.outdir + f'decoupling_RF_B_main_{self.scale}{self.B_tag}.csv', index=False)
         print(f'model B: n = {len(d)} ({int(y.sum())} decoupled, {int((1 - y).sum())} coupled) | block-CV AUC {auc:.3f}')
         pd.DataFrame({'n_pix': [len(d)], 'n_decoupled': [int(y.sum())], 'AUC_block_cv': [auc]}).to_csv(
-            self.outdir + f'decoupling_RF_B_skill_{self.scale}.csv', index=False)   ## 2026-12-01: for replot_B
+            self.outdir + f'decoupling_RF_B_skill_{self.scale}{self.B_tag}.csv', index=False)   ## 2026-12-01: for replot_B
         print(res.round(1).to_string())
         self.figure_B(res, X[pick], sv, feats, auc, len(d))
 
     def replot_B(self, auc=None):
         ## 2026-12-01: redraw the model B figure from the saved SHAP sample (no refit): all drivers in panel a
-        z = np.load(self.outdir + f'decoupling_RF_B_shap_{self.scale}.npz', allow_pickle=True)
+        z = np.load(self.outdir + f'decoupling_RF_B_shap_{self.scale}{self.B_tag}.npz', allow_pickle=True)
         feats = [str(f) for f in z['feats']]
         sv, Xs = z['sv'], z['X']
         imp = np.abs(sv).mean(axis=0)
         res = pd.DataFrame({'driver': feats, 'kind': [self.kind(f) for f in feats], 'SHAP_%': imp / imp.sum() * 100})
         res = res.sort_values('SHAP_%', ascending=False).reset_index(drop=True)
-        f_sk = self.outdir + f'decoupling_RF_B_skill_{self.scale}.csv'
+        f_sk = self.outdir + f'decoupling_RF_B_skill_{self.scale}{self.B_tag}.csv'
         if auc is None and os.path.isfile(f_sk):
             auc = pd.read_csv(f_sk)['AUC_block_cv'].iloc[0]
         self.figure_B(res, Xs, sv, feats, auc, len(Xs), n_top=None)
@@ -969,21 +1033,22 @@ class Decoupling_drivers_best(Decoupling_drivers_selected):
         ## 2026-12-01: n_top=None -> every driver in panel a; AUC inside panel a; SHAP axis labelled both ways
         import matplotlib.patches as mpatches
         top = (res if n_top is None else res.head(n_top)).iloc[::-1]
-        with plt.rc_context(self.font):
-            fig, axs = plt.subplots(1, 4, figsize=(26, 7), gridspec_kw={'width_ratios': [1.25, 1, 1, 1]})
-            plt.subplots_adjust(wspace=0.32)
+        with plt.rc_context({'font.size': 24, 'axes.titlesize': 26, 'axes.labelsize': 26, 'xtick.labelsize': 22,
+                             'ytick.labelsize': 22}):   ## 2026-12-03: larger fonts for the talk
+            fig, axs = plt.subplots(1, 5, figsize=(27, 8), gridspec_kw={'width_ratios': [1.4, 1, 1, 1, 1]})   ## 2026-12-03: top 4 drivers
+            plt.subplots_adjust(wspace=0.5)   ## 2026-12-03: smaller canvas = larger text on the slide; room for the titles
             ax = axs[0]
             ax.barh(range(len(top)), top['SHAP_%'], color=[self.kind_colors[k] for k in top['kind']], height=0.75)
             ax.set_yticks(range(len(top)))
-            ax.set_yticklabels([self.label_dic.get(f, f) for f in top['driver']], fontsize=16)
-            ax.set_xlabel('mean |SHAP| (%)')
+            ax.set_yticklabels([self.label_dic.get(f, f) for f in top['driver']], fontsize=22)
+            ax.set_xlabel('mean |SHAP| (%)' + (f'\nAUC {auc:.2f} (block CV)' if auc is not None else ''))   ## 2026-12-03: AUC under the axis
             kinds = [k for k in self.kind_colors if k in set(top['kind'])]
             ax.legend(handles=[mpatches.Patch(color=self.kind_colors[k], label=k) for k in kinds], frameon=False,
-                      fontsize=20, loc='lower right')
-            ax.set_title('a  Higher vs Lower LAI' + (f'  (AUC {auc:.2f}, block CV)' if auc is not None else ''), loc='left',
-                         fontweight='bold', fontsize=18)   ## 2026-12-01: class names; AUC in the title (was over the top bar)
+                      fontsize=20, loc='upper center', bbox_to_anchor=(0.35, -0.3), ncol=2)   ## 2026-12-03: legend below the bars
+            ax.set_title('a  Decoupled vs Coupled', loc='left',
+                         fontweight='bold', fontsize=26)   ## 2026-12-03: AUC moved to the x label (title hit panel b)
             ax.spines[['top', 'right']].set_visible(False)
-            for ax, f, L in zip(axs[1:], res['driver'].head(3), 'bcd'):
+            for ax, f, L in zip(axs[1:], res['driver'].head(4), 'bcde'):   ## 2026-12-03: top 4 (was 3)
                 j = feats.index(f)
                 x, s = Xs[:, j], sv[:, j]
                 ax.scatter(x, s, s=6, color=self.kind_colors[self.kind(f)], alpha=0.2, lw=0)
@@ -993,17 +1058,23 @@ class Decoupling_drivers_best(Decoupling_drivers_selected):
                 sm = [np.median(s[b == k]) for k in range(len(q) - 1)]
                 ax.plot(xm, sm, color='k', lw=3)
                 ax.axhline(0, color='grey', lw=1)
-                ax.set_xlabel(self.label_dic.get(f, f))
+                ## 2026-12-03: what a larger value means, under the x label
+                direction = {'LAI_pre': 'denser canopy →', 'summerP_share_all': 'more monsoon rain →',
+                             'summerP_share': 'more monsoon rain →', 'PFG_pre': 'more perennial herbs →',
+                             'dP_ant': 'less drying →', 'dP_GS': 'less drying →', 'AI_pre': 'wetter →',
+                             'TRE_pre': 'more trees →', 'snow_share_all': 'more snow →', 'SPEI_trend': 'wetting →'}
+                ax.set_xlabel(self.label_dic.get(f, f).replace(' (', '\n(') +
+                              (f'\n{direction[f]}' if f in direction else ''))   ## 2026-12-03: period on a 2nd line
                 if L == 'b':
-                    ax.set_ylabel('SHAP')
-                ax.text(0.98, 0.98, '↑ towards Higher', transform=ax.transAxes, ha='right', va='top', fontsize=18,
+                    ax.set_ylabel('SHAP (log-odds)' if self.model == 'xgb' else 'SHAP')
+                ax.text(0.98, 0.98, '↑ Decoupled', transform=ax.transAxes, ha='right', va='top', fontsize=20,
                         color='#4DAC26', fontweight='bold')
-                ax.text(0.98, 0.02, '↓ towards Lower', transform=ax.transAxes, ha='right', va='bottom', fontsize=18,
+                ax.text(0.98, 0.02, '↓ Coupled', transform=ax.transAxes, ha='right', va='bottom', fontsize=20,
                         color='#A6611A', fontweight='bold')
-                ax.set_title(f'{L}', loc='left', fontweight='bold', fontsize=20)
+                ax.set_title(f'{L}', loc='left', fontweight='bold', fontsize=26)
                 ax.spines[['top', 'right']].set_visible(False)
-            plt.savefig(self.outdir + f'Fig_decoupling_RF_B_{self.scale}.png', dpi=300, bbox_inches='tight')
-            plt.savefig(self.outdir + f'Fig_decoupling_RF_B_{self.scale}.pdf', bbox_inches='tight')
+            plt.savefig(self.outdir + f'Fig_decoupling_RF_B_{self.scale}{self.B_tag}.png', dpi=300, bbox_inches='tight')
+            plt.savefig(self.outdir + f'Fig_decoupling_RF_B_{self.scale}{self.B_tag}.pdf', bbox_inches='tight')
             plt.close()
         print('saved Fig_decoupling_RF_B', self.scale, '| n =', n)
 
@@ -1061,7 +1132,7 @@ class Nodecline_lower_drivers(Decoupling_drivers_best):
         for f in self.myd_feats:
             self.group_dic[f] = 'multiyear drought'
         self.kind_colors['multiyear drought'] = '#E7298A'
-        base = ['LAI_pre', 'summerP_share', 'dP_ant', 'TRE_pre', 'AI_pre', 'PFG_pre', 'snow_share', 'dT', 'dP_GS']
+        base = ['LAI_pre', 'summerP_share_all', 'dP_ant', 'TRE_pre', 'AI_pre', 'PFG_pre', 'snow_share_all', 'dT', 'dP_GS']   ## 2026-12-03: all-years seasonality
         self.set_dic['B_reduced'] = base
         self.set_dic['B_MYD'] = base + ['MYD_n_years', 'MYD_duration', 'MYD_severity', 'MYD_last_end']
         self.set_dic['B_MYD_trend'] = self.set_dic['B_MYD'] + ['SPEI_trend']   ## + SPEI trend 2000-2024
@@ -1105,7 +1176,7 @@ class Nodecline_lower_drivers(Decoupling_drivers_best):
             auc_block = roc_auc_score(y, self.oof(est, X, y, wb, self.blocks(d), proba=True), sample_weight=w)
             auc_rand = roc_auc_score(y, self.oof(est, X, y, wb, None, proba=True), sample_weight=w)
             est.fit(X, y, sample_weight=wb)
-            print(f'[{name}, {self.model}] n = {len(d)} ({int(y.sum())} no decline, {int((1 - y).sum())} Lower) | '
+            print(f'[{name}, {self.model}] n = {len(d)} ({int(y.sum())} resistant + decoupled, {int((1 - y).sum())} coupled) | '
                   f'AUC block CV {auc_block:.3f} | random CV {auc_rand:.3f} | {time.time() - t0:.0f} s')
             pick, sv = self.shap_values(est, X)
             imp = np.abs(sv).mean(axis=0)
@@ -1155,19 +1226,20 @@ class Nodecline_lower_drivers(Decoupling_drivers_best):
     def figure_cls(self, res, Xs, sv, feats, auc, name):
         import matplotlib.patches as mpatches
         top = res.iloc[::-1]
-        with plt.rc_context(self.font):
-            fig, axs = plt.subplots(1, 4, figsize=(26, 7), gridspec_kw={'width_ratios': [1.25, 1, 1, 1]})
-            plt.subplots_adjust(wspace=0.32)
+        with plt.rc_context({'font.size': 24, 'axes.titlesize': 26, 'axes.labelsize': 26, 'xtick.labelsize': 22,
+                             'ytick.labelsize': 22}):   ## 2026-12-03: larger fonts for the talk
+            fig, axs = plt.subplots(1, 4, figsize=(28, 8.5), gridspec_kw={'width_ratios': [1.5, 1, 1, 1]})
+            plt.subplots_adjust(wspace=0.45)   ## 2026-12-03: room for the longer title
             ax = axs[0]
             ax.barh(range(len(top)), top['SHAP_%'], color=[self.kind_colors[k] for k in top['kind']], height=0.75)
             ax.set_yticks(range(len(top)))
-            ax.set_yticklabels([self.label_dic.get(f, f) for f in top['driver']], fontsize=16)
+            ax.set_yticklabels([self.label_dic.get(f, f) for f in top['driver']], fontsize=22)
             ax.set_xlabel('mean |SHAP| (%)')
             kinds = [k for k in self.kind_colors if k in set(top['kind'])]
             ax.legend(handles=[mpatches.Patch(color=self.kind_colors[k], label=k) for k in kinds], frameon=False,
-                      fontsize=18, loc='lower right')
-            ax.set_title(f'a  No decline vs Lower LAI  (AUC {auc:.2f}, block CV)', loc='left', fontweight='bold',
-                         fontsize=18)
+                      fontsize=22, loc='lower right')
+            ax.set_title(f'a  Resistant + Decoupled vs Coupled  (AUC {auc:.2f}, block CV)', loc='left', fontweight='bold',
+                         fontsize=24)
             ax.spines[['top', 'right']].set_visible(False)
             for ax, f, L in zip(axs[1:], res['driver'].head(3), 'bcd'):
                 j = feats.index(f)
@@ -1181,11 +1253,11 @@ class Nodecline_lower_drivers(Decoupling_drivers_best):
                 ax.set_xlabel(self.label_dic.get(f, f))
                 if L == 'b':
                     ax.set_ylabel('SHAP (log-odds)' if self.model == 'xgb' else 'SHAP')
-                ax.text(0.98, 0.98, '↑ towards no decline', transform=ax.transAxes, ha='right', va='top', fontsize=17,
+                ax.text(0.98, 0.98, '↑ towards Resistant + Decoupled', transform=ax.transAxes, ha='right', va='top', fontsize=21,
                         color='#4DAC26', fontweight='bold')
-                ax.text(0.98, 0.02, '↓ towards Lower', transform=ax.transAxes, ha='right', va='bottom', fontsize=17,
+                ax.text(0.98, 0.02, '↓ towards Coupled', transform=ax.transAxes, ha='right', va='bottom', fontsize=21,
                         color='#A6611A', fontweight='bold')
-                ax.set_title(L, loc='left', fontweight='bold', fontsize=20)
+                ax.set_title(L, loc='left', fontweight='bold', fontsize=26)
                 ax.spines[['top', 'right']].set_visible(False)
             plt.savefig(self.outdir + f'Fig_nodecline_lower_{name}_{self.model}.png', dpi=300, bbox_inches='tight')
             plt.savefig(self.outdir + f'Fig_nodecline_lower_{name}_{self.model}.pdf', bbox_inches='tight')
@@ -1198,8 +1270,10 @@ def main():
     # Decoupling_drivers_selected().run()   ## 2026-11-28: tuned RF, main set with LAI_pre (checks done)
     # Decoupling_drivers_best().run()   ## 2026-11-28: best-scale classes (definition C), + SPEI_trend, targets dLAI / t (done)
     # Decoupling_drivers_best().run_B()   ## 2026-12-01: model B (decoupled vs coupled) figure for the main deck (done)
-    # Decoupling_drivers_best().replot_B(auc=0.98)   ## 2026-12-01: redraw, all drivers (auc: printed by run_B) (done)
-    Nodecline_lower_drivers().run()   ## 2026-12-02: no decline (Higher + Unchanged) vs Lower, + MYD, + SPEI trend
+    # Decoupling_drivers_best().replot_B(auc=0.98)   ## 2026-12-03: redraw with the new class names and larger fonts
+    # Decoupling_drivers_best().run_B()   ## 2026-12-03: refit with all-years monsoon / snow dependence (slide 9) (xgb and rf done)
+    Decoupling_drivers_best().replot_B()   ## 2026-12-03: xgb figure with the new names, top 4 drivers
+    # Nodecline_lower_drivers().run()   ## 2026-12-02: no decline (Higher + Unchanged) vs Lower, + MYD, + SPEI trend (done)
     # LAI_pre_split_check().run()   ## 2026-11-28, SI (done)
     # RF_tuning_by_group().run()   ## 2026-11-28 (done)
 

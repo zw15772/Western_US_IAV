@@ -23,7 +23,7 @@
 from Time_series_plotting import *
 import warnings
 ## 2026-12-01: names shown on figures for the classes (df values stay decoupled / resistant / coupled)
-CLASS_SHOW = {'decoupled': 'Higher', 'resistant': 'Unchanged', 'coupled': 'Lower'}
+CLASS_SHOW = {'decoupled': 'Decoupled', 'resistant': 'Resistant', 'coupled': 'Coupled'}  ## 2026-12-03: back to the class terms, capitalised (explained on the slides)
 
 
 class Slide_figure(Long_LAI_time_series):
@@ -851,7 +851,7 @@ class Figure4(Slide_figure):
         ax.set_ylim(0, 40)
         ax.set_xlim(right=ax.get_xlim()[1] + 0.45)
         ax.set_xlabel(lab)
-        ax.set_ylabel('Lower area (%)')
+        ax.set_ylabel('Coupled area (%)')
         pd.DataFrame(rows, columns=['group', 'bin', 'LAI_pre_median', 'coupled_%', 'n']).to_csv(
             self.outdir + 'Slide_Figure4_d_groups.csv', index=False)
         print(pd.DataFrame(rows, columns=['group', 'bin', 'LAI_pre_median', 'coupled_%', 'n']).round(2).to_string())
@@ -1054,7 +1054,7 @@ class Figure6(Figure5):
             ax = fig.add_subplot(gsp[0, 0], projection=ccrs.PlateCarree())
             Dr = D[np.isin(cls, ['decoupled', 'resistant'])]
             self.class_map(fig, ax, Dr, 'lai_cls', self.lai_names, self.lai_cols,
-                           f'Higher + Unchanged: LAI trend {self.split}-{self.years[-1]}', 'a')
+                           f'Resistant + Decoupled: LAI trend {self.split}-{self.years[-1]}', 'a')
             ## b
             ax = fig.add_subplot(gsp[0, 2])
             yy = 0.
@@ -1105,7 +1105,7 @@ class Figure6(Figure5):
             import matplotlib.patches as mpatches
             ax.legend(handles=[mpatches.Patch(color=self.cls_colors[c], label=CLASS_SHOW[c]) for c in ['decoupled', 'resistant']],
                       frameon=False, fontsize=15, loc='lower right')
-            ax.set_title('browning within Higher / Unchanged', loc='left', fontsize=self.trend_fs)
+            ax.set_title('browning within Resistant / Decoupled', loc='left', fontsize=self.trend_fs)
             ax.text(-0.02, 1.02, 'c', transform=ax.transAxes, fontsize=24, fontweight='bold', va='bottom', ha='right')
             plt.savefig(self.outdir + 'Slide_Figure6.png', dpi=300, bbox_inches='tight')
             plt.savefig(self.outdir + 'Slide_Figure6.pdf', bbox_inches='tight')
@@ -1165,7 +1165,7 @@ class Figure6_simple(Figure6):
                     small = nn[ii, jj] < min_n
                     ax.text(jj, ii, f'{v[ii, jj]:.0f}' + ('*' if small else ''), ha='center', va='center',
                             fontsize=19, fontweight='normal' if small else 'bold',
-                            color='grey' if small else ('white' if v[ii, jj] >= 40 else 'black'))
+                            color='white' if v[ii, jj] >= 40 else 'black')   ## 2026-12-03: small cells too (grey was unreadable on dark cells)
             ax.axhline(0.5, color='white', lw=4)   ## All apart from the vegetation rows
             ax.set_xticks(range(len(order)))
             ax.set_xticklabels([CLASS_SHOW[c] for c in order], fontsize=17)
@@ -1412,7 +1412,7 @@ class Figure8(Slide_figure):
             t = tab[(tab['class'] == 'decoupled') & (tab['group'] != 'All')].set_index('group').reindex(self.groups5)
             self.split_bars(ax, t, ['Forest', 'Shrub', 'Annual\ngrass', 'Perenn.\ngrass', 'Savanna'],
                             (t['n_pix'] < self.min_n).values)
-            ax.set_title('Higher, by vegetation type', loc='left', fontsize=self.map_fs + 4)
+            ax.set_title('Decoupled, by vegetation type', loc='left', fontsize=self.map_fs + 4)
             ax.tick_params(axis='x', labelsize=15)
             ax.legend(frameon=False, fontsize=15, loc='upper center', bbox_to_anchor=(0.5, -0.2), ncol=3,
                       handlelength=1.2, columnspacing=1)

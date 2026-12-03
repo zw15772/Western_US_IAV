@@ -415,8 +415,8 @@ class Decoupling_regions_best(Decoupling_regions):
         self.class_labels = ['decoupled: dry, LAI up', 'resistant: dry, LAI no change', 'coupled: dry, LAI down',
                              'not (significantly) drier after 2000', 'no response (r ≤ 0 at every scale)']
         ## 2026-12-01: names shown on the figures (class values in the df stay decoupled / resistant / coupled)
-        self.class_labels = ['Higher: megadrought, LAI up', 'Unchanged: megadrought, LAI no change',
-                             'Lower: megadrought, LAI down', 'not (significantly) drier after 2000',
+        self.class_labels = ['Decoupled', 'Resistant',   ## 2026-12-03: class terms, explained on the slides
+                             'Coupled', 'not (significantly) drier after 2000',
                              'no response (r ≤ 0 at every scale)']
         self.class_colors = ['#4DAC26', '#E6AB02', '#A6611A', '#D9D9D9', '#737373']
         self.groups5 = ['Forest', 'Shrub', 'Grass annual', 'Grass perennial', 'Savanna']
@@ -673,7 +673,7 @@ class Decoupling_regions_best(Decoupling_regions):
             ax.set_yticks(range(len(self.groups)))
             ax.set_yticklabels(self.groups, fontsize=17)
             ax.set_xlabel(f'mean SPEI 2000-2024 (* n < {self.min_n_tier})')
-            ax.set_title('d  Higher (%)', loc='left', fontweight='bold')
+            ax.set_title('d  Decoupled (%)', loc='left', fontweight='bold')
             cb = fig.colorbar(im, ax=ax, pad=0.03, fraction=0.05, ticks=bounds)
             cb.ax.tick_params(labelsize=14)
             ## e: state change matrix (2026-11-28)
@@ -705,7 +705,7 @@ class Decoupling_regions_best(Decoupling_regions):
             code = pd.Series(range(len(show)), index=show).loc[df['class'].values].values
             draw_map(ax, code.astype(float), self.class_colors[:4], 'a  LAI after vs before 2000')
             ax.legend(handles=[mpatches.Patch(color=c, label=n) for c, n in
-                               zip(self.class_colors[:4], ['Higher', 'Unchanged', 'Lower', 'not megadrought'])],
+                               zip(self.class_colors[:4], ['Decoupled', 'Resistant', 'Coupled', 'not megadrought'])],
                       loc='upper left', bbox_to_anchor=(0.0, -0.09), ncol=4, frameon=False, fontsize=21,
                       handlelength=1.1, columnspacing=1.0, handletextpad=0.4)
             ax = fig.add_axes([0.75, 0.30, 0.24, 0.58])
@@ -816,7 +816,7 @@ class Decoupling_LAI_trend_best(Decoupling_LAI_trend):
                 ax.set_xlabel(f'LAI trend {self.split}-{self.years[-1]}')
                 if kk == 0:
                     ax.set_ylabel(f'SPEI trend {self.split}-{self.years[-1]}')
-                ax.set_title(f'{"abc"[kk]}  {dict(decoupled="Higher", resistant="Unchanged", coupled="Lower")[c]}',
+                ax.set_title(f'{"abc"[kk]}  {dict(decoupled="Decoupled", resistant="Resistant", coupled="Coupled")[c]}',
                              loc='left', fontweight='bold')   ## 2026-12-01: class names
             cb = fig.colorbar(im, ax=axs, shrink=0.8, pad=0.02, ticks=bounds)
             cb.set_label('area % of the class')
