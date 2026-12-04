@@ -22,6 +22,7 @@
 ## output : Result2_snuwin\00_overview\slides\  Slide_Figure1.png / .pdf, Slide_Figure2.png / .pdf, *_trends.csv
 from Time_series_plotting import *
 import warnings
+import os
 ## 2026-12-01: names shown on figures for the classes (df values stay decoupled / resistant / coupled)
 CLASS_SHOW = {'decoupled': 'Decoupled', 'resistant': 'Resistant', 'coupled': 'Coupled'}  ## 2026-12-03: back to the class terms, capitalised (explained on the slides)
 
@@ -282,9 +283,11 @@ class Figure1_best(Figure1):
         with plt.rc_context(self.font):
             ## 2026-12-01 (3rd): a on the left over both rows (less stretched, the step of 2000 shows), maps b over c
             ##   on the right, d next to c
-            fig = plt.figure(figsize=(17, 7.8))   ## 2026-12-01: maps b, c larger than d
-            gsp = fig.add_gridspec(2, 4, width_ratios=[1.6, 1.35, 0.26, 0.4], height_ratios=[1, 1], wspace=0.38,
-                                   hspace=0.3)   ## column 2: room for the labels of d
+            ## 2026-12-03 (slide 4): a a bit wider, maps b / c taller (taller figure, less space between them),
+            ##   d right next to c and as tall as the map c
+            fig = plt.figure(figsize=(19, 9.4))
+            gsp = fig.add_gridspec(2, 4, width_ratios=[1.85, 1.6, 0.2, 0.42], height_ratios=[1, 1], wspace=0.3,
+                                   hspace=0.2)   ## column 2: room for the labels of d
             ## a: SPEI time series
             ax = fig.add_subplot(gsp[:, 0])
             for sc in self.scales:
@@ -311,8 +314,10 @@ class Figure1_best(Figure1):
             maps = [(gsp[0, 1], 'dSPEI', 'ΔSPEI, 2000-24 − 1982-99', 'b', np.arange(-2, 2.01, 0.5), plt.get_cmap('RdBu'),
                      [-2, -1, 0, 1, 2]),
                     (gsp[1, 1], 'SPEI_post', 'mean SPEI 2000-24', 'c', self.level_bounds, cmap_l, self.level_bounds)]
+            map_axes = []
             for g, col, title, L, bounds, cm, ticks in maps:
                 ax = fig.add_subplot(g, projection=ccrs.PlateCarree())
+                map_axes.append(ax)
                 im = ax.imshow(self.pix_map(P, col), cmap=cm, norm=BoundaryNorm(bounds, cm.N, extend='both'),
                                extent=self.extent, transform=ccrs.PlateCarree(), interpolation='nearest')
                 self.map_axes(ax, title, L)
@@ -331,7 +336,11 @@ class Figure1_best(Figure1):
             ax.set_xlabel('Area (%)')
             ax.spines[['top', 'right']].set_visible(False)
             ax.text(-0.75, 1.02, 'd', transform=ax.transAxes, fontsize=24, fontweight='bold', va='bottom')
+            map_axes[1].apply_aspect()   ## d as tall as the map c
+            pc = map_axes[1].get_position(); pd_ = ax.get_position()
+            ax.set_position([pd_.x0, pc.y0, pd_.width, pc.height])
             self.save('Slide_Figure1_best', rows)
+        self.column(mean_best, tab)   ## 2026-12-03: slide 4 right column
         ## SI: wet / dry area per year at the best scale (was c of slide 5)
         with plt.rc_context(self.font):
             fig, ax = plt.subplots(figsize=(13, 4.5))
@@ -412,14 +421,14 @@ class Figure2(Slide_figure):
             ## 2026-11-30 (2nd): 2 x 2: a LAI | b dLAI map with its distribution (inset); c trend 2000-2024 map |
             ##   d trend classes by vegetation group
             fig = plt.figure(figsize=(16, 11))
-            gsp = fig.add_gridspec(2, 2, width_ratios=[1, 1.05], wspace=0.4, hspace=0.42)
+            gsp = fig.add_gridspec(2, 2, width_ratios=[1, 1.05], wspace=0.55, hspace=0.42)   ## 2026-12-03: 0.4 -> 0.55, longer 'GIMMS LAI4g' text hit the title of b
             ## a: LAI (VOD moved to its own SI figure)
             ax = fig.add_subplot(gsp[0, 0])
             line_h0 = self.line_h
             self.line_h = line_h0 * 0.7   ## taller panel than the old layout: same line spacing in inches
             ax.plot(lai['GIMMS'].index, lai['GIMMS'].values, color=self.colors['GIMMS'], lw=1.6 if self.gimms_muted else 2.4)
             ax.plot(lai['SNU'].index, lai['SNU'].values, color=self.colors['SNU'], lw=3)
-            self.trend_lines(ax, lai['GIMMS'], self.colors['GIMMS'], rows, 'GIMMS', k=0)
+            self.trend_lines(ax, lai['GIMMS'], self.colors['GIMMS'], rows, 'GIMMS LAI4g', k=0)   ## 2026-12-03: full product name
             self.trend_lines(ax, lai['SNU'], self.colors['SNU'], rows, 'SNU', k=1)
             ax.axhline(0, color='grey', lw=0.8)
             ax.axvline(self.split, color='grey', lw=1.2, ls=':')
@@ -801,6 +810,116 @@ class Figure3_sig(Figure3):
             plt.savefig(self.outdir + 'Slide_Figure3_LAI_SPEI_sig_r.pdf', bbox_inches='tight')
             plt.close()
         print('saved Slide_Figure3_LAI_SPEI_sig_r')
+
+
+def _figure1_column(self, mean_best, tab):
+    ## 2026-12-03: slide 4 right column: a = best-scale SPEI time series (as a of Slide_Figure1_best, thin lines =
+    ##   SPEI 3-48 months); b = trend 2000-2024 of the area-mean SPEI at each time scale and at the best scale
+    ##   (per decade, OLS; ** p<0.01, * p<0.05)
+    ## output: Slide_Figure1_column.png / .pdf, Slide_Figure1_column_trends.csv
+    yrs = mean_best.index.values
+    rows = []
+    with plt.rc_context(self.font):
+        fig = plt.figure(figsize=(9.5, 10))
+        gsp = fig.add_gridspec(2, 1, height_ratios=[1.35, 1], hspace=0.38)
+        ax = fig.add_subplot(gsp[0])
+        for sc in self.scales:
+            d = tab[tab['scale'] == sc].set_index('year').sort_index()['mean_SPEI']
+            if not d.empty:
+                ax.plot(d.index, d.values, color=self.scale_colors[sc], lw=1.2, alpha=0.6, zorder=2)
+        ax.plot(mean_best.index, mean_best.values, color=self.best_color, lw=3.6, zorder=3)
+        self.trend_lines(ax, mean_best, self.best_color, rows, 'best scale', show_name=False)
+        tt = ax.texts[-1]
+        tt.set_text(tt.get_text().replace('   ', '\n'))
+        tt.set_position((0.99, 0.86)); tt.set_ha('right'); tt.set_va('top')
+        ax.axhline(0, color='grey', lw=0.8)
+        ax.axvline(self.split, color='grey', lw=1.2, ls=':')
+        ax.set_xlim(yrs[0], yrs[-1])
+        ax.set_ylabel('SPEI (best scale)')
+        ax.text(0.995, 0.97, 'thin: SPEI 3-48 mo', transform=ax.transAxes, ha='right', va='top', fontsize=15,
+                color='grey')
+        ax.spines[['top', 'right']].set_visible(False)
+        ax.set_xticks([1990, 2000, 2010, 2020])
+        ax.text(-0.12, 1.02, 'a', transform=ax.transAxes, fontsize=24, fontweight='bold', va='bottom')
+        ## b: trend after 2000 by time scale
+        ax = fig.add_subplot(gsp[1])
+        tr = []
+        for sc in self.scales:
+            d = tab[(tab['scale'] == sc) & (tab['year'] >= self.split)].set_index('year').sort_index()['mean_SPEI']
+            lr = stats.linregress(d.index.values.astype(float), d.values)
+            tr.append([sc.replace('SPEI', '') + ' mo', lr.slope * 10, lr.pvalue, self.scale_colors[sc]])
+        d = mean_best[mean_best.index >= self.split]
+        lr = stats.linregress(d.index.values.astype(float), d.values)
+        tr.append(['best', lr.slope * 10, lr.pvalue, self.best_color])
+        tr = pd.DataFrame(tr, columns=['scale', 'trend_per_decade', 'p', 'color'])
+        tr.drop(columns='color').to_csv(self.outdir + 'Slide_Figure1_column_trends.csv', index=False)
+        xs = np.arange(len(tr)) + np.r_[np.zeros(len(tr) - 1), 0.5]   ## best scale a bit apart
+        ax.bar(xs, tr['trend_per_decade'], color=tr['color'], width=0.68)
+        span = np.ptp(np.r_[0, tr['trend_per_decade']])
+        for x, v, p in zip(xs, tr['trend_per_decade'], tr['p']):
+            st = '**' if p < 0.01 else ('*' if p < 0.05 else 'n.s.')
+            ax.text(x, v + (0.04 if v >= 0 else -0.04) * span, st, ha='center', va='bottom' if v >= 0 else 'top',
+                    fontsize=17 if st != 'n.s.' else 14, color='0.3')
+        ax.axhline(0, color='k', lw=1)
+        ax.set_xticks(xs)
+        ax.set_xticklabels(tr['scale'], fontsize=17)
+        ax.set_ylim(min(0, tr['trend_per_decade'].min()) - 0.25 * span, max(0, tr['trend_per_decade'].max()) + 0.2 * span)
+        ax.set_ylabel('SPEI trend 2000-24\n(per decade)')
+        ax.set_xlabel('SPEI time scale')
+        ax.spines[['top', 'right']].set_visible(False)
+        ax.text(-0.12, 1.02, 'b', transform=ax.transAxes, fontsize=24, fontweight='bold', va='bottom')
+        plt.savefig(self.outdir + 'Slide_Figure1_column.png', dpi=300, bbox_inches='tight')
+        plt.savefig(self.outdir + 'Slide_Figure1_column.pdf', bbox_inches='tight')
+        plt.close()
+    print(tr.drop(columns='color').round(3).to_string())
+    print('saved Slide_Figure1_column')
+
+
+Figure1_best.column = _figure1_column
+
+
+class Figure3_column(Figure3):
+    ## 2026-12-03: slide 4 left column = best SPEI scale map (a) over the area by vegetation type (b); same data as
+    ##   Figure3 (reads best_scale_LAI_detrended.df when it exists, so the correlation is not recomputed)
+    ## output: Slide_Figure3_column.png / .pdf
+    def run(self):
+        import cartopy.crs as ccrs
+        from matplotlib.colors import BoundaryNorm, ListedColormap
+        fdf = self.table_dir + 'best_scale_LAI_detrended.df'
+        d = T.load_df(fdf) if os.path.isfile(fdf) else self.best_scale()
+        g_tab = self.shares(d, 'group5', self.groups5)
+        names = self.scales + ['no positive r']
+        cols = self.scale_colors + [self.none_color]
+        with plt.rc_context(self.font):
+            fig = plt.figure(figsize=(7.2, 9.6))
+            gs = fig.add_gridspec(2, 1, height_ratios=[1.15, 1], hspace=0.32)
+            ax = fig.add_subplot(gs[0], projection=ccrs.PlateCarree())
+            code = pd.Series(range(len(names)), index=names).loc[d['best_scale'].values].values.astype(float)
+            im = ax.imshow(self.pix_map(d.assign(code=code), 'code'), cmap=ListedColormap(cols),
+                           norm=BoundaryNorm(np.arange(-0.5, len(names)), len(names)), extent=self.extent,
+                           transform=ccrs.PlateCarree(), interpolation='nearest')
+            self.map_axes(ax, 'best SPEI scale (months)', 'a')
+            cb = fig.colorbar(im, ax=ax, shrink=0.9, pad=0.03, ticks=range(len(names)))
+            cb.ax.set_yticklabels([n.replace('SPEI', '') for n in self.scales] + ['r ≤ 0'], fontsize=self.map_fs)
+            ax = fig.add_subplot(gs[1])
+            t = g_tab.set_index('set').reindex(self.groups5)
+            y = np.arange(len(t))[::-1]
+            left_v = np.zeros(len(t))
+            for name, col in zip(names, cols):
+                v = t[name].values
+                ax.barh(y, v, left=left_v, color=col, height=0.75, edgecolor='white', linewidth=0.5)
+                left_v += v
+            ax.set_yticks(y)
+            ax.set_yticklabels(self.groups5, fontsize=17)
+            ax.set_xlim(0, 100)
+            ax.set_xlabel('Area (%)')
+            ax.spines[['top', 'right']].set_visible(False)
+            ax.set_title('best scale by vegetation type', loc='left', fontsize=self.map_fs + 4)
+            self.letter(ax, 'b')
+            plt.savefig(self.outdir + 'Slide_Figure3_column.png', dpi=300, bbox_inches='tight')
+            plt.savefig(self.outdir + 'Slide_Figure3_column.pdf', bbox_inches='tight')
+            plt.close()
+        print('saved Slide_Figure3_column')
 
 
 class Figure4(Slide_figure):
@@ -1192,6 +1311,65 @@ class Figure6_simple(Figure6):
 
 
 
+class Figure6_bars(Figure6_simple):
+    ## 2026-12-03: slide 10, b = area share of greening / no significant trend / browning (SNU GS LAI trend 2000-2024,
+    ##   p < 0.05) for All and each vegetation type, megadrought pixels (definition C, best scale), area-weighted;
+    ##   a = the same map as Figure6_simple
+    ## output: Slide_Figure6_bars.png / .pdf, Slide_Figure6_bars_shares.csv
+    def run(self):
+        import cartopy.crs as ccrs
+        D = T.load_df(self.trend_dff)
+        D['lai_cls'] = D['trend'].map({'increasing': 'greening', 'no trend': 'no trend', 'declining': 'browning'})
+        D = D[D['class'].isin(['decoupled', 'resistant', 'coupled'])]
+        cols_hl = ['#A6DBA0', '#EBEBEB', '#B35806']   ## greening, no trend, browning (as in the map)
+        rows_b = ['All', 'Forest', 'Savanna', 'Shrub', 'Grass annual', 'Grass perennial']
+        show = {'All': 'All', 'Forest': 'Forest', 'Savanna': 'Savanna', 'Shrub': 'Shrubland',
+                'Grass annual': 'Annual grassland', 'Grass perennial': 'Perennial grassland'}
+        segs = [('browning', 'browning', cols_hl[2]), ('no trend', 'no significant trend', cols_hl[1]),
+                ('greening', 'greening', cols_hl[0])]   ## 2026-12-03: same colours as the map
+        rows = []
+        with plt.rc_context(self.font):
+            fig = plt.figure(figsize=(14.5, 6.6))
+            gsp = fig.add_gridspec(1, 3, width_ratios=[1.2, 0.42, 1.2], wspace=0.1)
+            ax = fig.add_subplot(gsp[0, 0], projection=ccrs.PlateCarree())
+            self.class_map(fig, ax, D, 'lai_cls', self.lai_names, cols_hl,
+                           f'LAI trend {self.split}-{self.years[-1]}', 'a')
+            ax = fig.add_subplot(gsp[0, 2])
+            y = np.arange(len(rows_b))[::-1].astype(float)
+            y[1:] -= 0.35   ## All apart from the vegetation types
+            for yi, g in zip(y, rows_b):
+                m = np.ones(len(D), dtype=bool) if g == 'All' else (D['group'].values == g)
+                left = 0.0
+                for key, lab, c in segs:
+                    v = self.share(D, m, 'lai_cls', key)
+                    rows.append([g, key, v, int(m.sum())])
+                    ax.barh(yi, v, left=left, color=c, height=0.72, edgecolor='white', linewidth=1.2,
+                            label=lab if g == 'All' else None)
+                    if v >= 3:   ## 2026-12-03: was 6, the 5% of annual grassland had no number
+                        ax.text(left + v / 2, yi, f'{v:.0f}', ha='center', va='center', fontsize=16,
+                                fontweight='bold', color='white' if key == 'browning' else 'black')
+                    left += v
+            ax.set_yticks(y)
+            ax.set_yticklabels([show[g] for g in rows_b], fontsize=18)
+            ax.get_yticklabels()[0].set_fontweight('bold')
+            ax.set_xlim(0, 100)
+            ax.set_xlabel('% of area', fontsize=17)
+            ax.tick_params(axis='y', length=0)
+            ax.spines[['top', 'right', 'left']].set_visible(False)
+            ax.legend(frameon=False, fontsize=15, loc='upper center', bbox_to_anchor=(0.45, -0.13), ncol=3,
+                      handlelength=1.2, columnspacing=1.2)
+            ax.set_title(f'LAI trend {self.split}-{self.years[-1]} by vegetation type', loc='left',
+                         fontsize=self.trend_fs + 1, fontweight='bold', pad=14)
+            ax.text(-0.62, 1.04, 'b', transform=ax.transAxes, fontsize=24, fontweight='bold', va='bottom')
+            plt.savefig(self.outdir + 'Slide_Figure6_bars.png', dpi=300, bbox_inches='tight')
+            plt.savefig(self.outdir + 'Slide_Figure6_bars.pdf', bbox_inches='tight')
+            plt.close()
+        out = pd.DataFrame(rows, columns=['group', 'lai_trend', 'area_%', 'n_pix'])
+        out.to_csv(self.outdir + 'Slide_Figure6_bars_shares.csv', index=False)
+        print(out.round(1).to_string())
+        print('saved Slide_Figure6_bars')
+
+
 class Figure7(Slide_figure):
     ## 2026-12-01: carbon side of the drought-affected area: GCB2026 inversion NEE, in the style of
     ##   signal_time_series panel d (2026-12-01, 2nd version: median + IQR after 2000 instead of every member;
@@ -1444,15 +1622,17 @@ def main():
     # Figure5().run()   ## 2026-11-30: SPEI and LAI trends 2000-2024 of the drought-affected pixels, by group
     # Figure6().run()   ## 2026-12-01: what became of the decoupled and resistant areas
     # Figure7().run()   ## 2026-12-01: NEE of the drought-affected area after 2000 (median)
-    # Figure2().run()   ## 2026-12-01: rerun with GIMMS muted
+    # Figure2().run()   ## 2026-12-03: rerun, panel a label 'GIMMS LAI4g' (done)
     # Figure3_sig().run()   ## 2026-12-01: slide 3, significant positive LAI-SPEI r (best-scale map to the SI) (done)
     # Figure8().run()   ## 2026-12-01: LAI change split into fcover and LAI per cover (RAP), slide after decoupling (done)
     ## 2026-12-01: class names on the figures -> Higher / Unchanged / Lower (CLASS_SHOW)
     # Figure4().run()
     # Figure8().run()
     # Figure6().run()   ## 2026-12-01: class name clear of the title in b (done)
-    # Figure1_best().run()   ## 2026-12-01: slide 5 = a on top, then maps b, c and bars d; wet / dry area and dry years to the SI (done)
-    Figure6_simple().run()   ## 2026-12-01: slide 10, LAI trend within each class, simpler than Figure6
+    Figure1_best().run()   ## 2026-12-03: also writes Slide_Figure1_column (slide 4 right: time series over trend by scale)
+    Figure3_column().run()   ## 2026-12-03: slide 4 left column, best scale map over area by vegetation type
+    # Figure6_simple().run()   ## 2026-12-01: slide 10, LAI trend within each class, simpler than Figure6 (kept)
+    # Figure6_bars().run()   ## (done) 2026-12-03: slide 10, b = greening / no trend / browning area share by vegetation type
     # Figure4().run()   ## 2026-11-30: drivers (2026-12-01: d by vegetation group) of decoupled / coupled shown as binned shares + class LAI series
     # Figure3().run()   ## 2026-11-28 (done)
 

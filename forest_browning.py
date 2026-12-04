@@ -1144,10 +1144,55 @@ class Veg_GAMM(Veg_trend_decomposition):
         tmp['observed'] = y
         sl_ = pd.DataFrame({k: self.slopes(tmp, k) for k in ['observed', 'C_water', 'C_history', 'C_single', 'C_multi', 'C_fire', 'C_other']})
         sl_['residual'] = sl_['observed'] - sl_[['C_water', 'C_history', 'C_fire', 'C_other']].sum(axis=1)
-        info = d.groupby('pix')[['area_weight', 'lai_cls']].first().reindex(sl_.index)
+        info = d.groupby('pix')[['area_weight', 'lai_cls', 'lon', 'lat']].first().reindex(sl_.index)
         sl_['area_weight'] = info['area_weight'].values
         sl_['lai_cls'] = info['lai_cls'].values
+        sl_['block'] = (np.floor(info['lon'].values) * 1000 + np.floor(info['lat'].values)).astype(int)
+        ## 2026-12-03: per-pixel trend of every model column (same order as beta), so each part's trend = Zs @ beta;
+        ##   used to carry the coefficient uncertainty into the CI of the contributions
+        Z = np.column_stack(([T_] if nt else []) + [B1 - r1, B2, B3])
+        zt = d[['pix', 'year']].copy()
+        Zs = np.column_stack([self.slopes(zt.assign(z=Z[:, j]), 'z').reindex(sl_.index).values for j in range(Z.shape[1])])
+        self._boot = {'Zs': Zs, 'beta': beta, 'V': V, 'sl': sl}
         return curves, trend, sl_
+
+    def block_boot(self, S, cols, n_boot=1000, seed=0):
+        ## 2026-12-03: 95% CI and p of the area-weighted mean trend of each part, with both sources of uncertainty:
+        ##   (1) where the pixels are: 1 deg blocks resampled with replacement; (2) the model coefficients: beta drawn
+        ##   from N(beta, V) (V clustered by 1 deg block); each part = Zs @ beta, residual = observed - sum of parts
+        rng = np.random.default_rng(seed)
+        Zs, beta, V, sl = self._boot['Zs'], self._boot['beta'], self._boot['V'], self._boot['sl']
+        ub, inv = np.unique(S['block'].values, return_inverse=True)
+        w = S['area_weight'].values.astype(float)
+        obs = S['observed'].values.astype(float)
+        ok = np.isfinite(obs) & np.isfinite(Zs).all(axis=1)
+        wz = np.where(ok, w, 0.0)
+        num_z = np.column_stack([np.bincount(inv, wz * np.where(ok, Zs[:, j], 0), len(ub)) for j in range(Zs.shape[1])])
+        num_o = np.bincount(inv, wz * np.where(ok, obs, 0), len(ub))
+        den = np.bincount(inv, wz, len(ub))
+        draws = rng.integers(0, len(ub), size=(n_boot, len(ub)))
+        cnt = np.stack([np.bincount(d_, minlength=len(ub)) for d_ in draws]).astype(float)   ## n_boot x blocks
+        Zm = (cnt @ num_z) / (cnt @ den)[:, None]          ## n_boot x columns
+        Om = (cnt @ num_o) / (cnt @ den)
+        Bd = rng.multivariate_normal(beta, (V + V.T) / 2, size=n_boot, method='svd')
+        part = {'C_water': sl['f1'], 'C_history': sl['f2'], 'C_fire': sl['f3'], 'C_other': sl['t']}
+        nf2 = sl['f2'].stop - sl['f2'].start
+        if self.history_mode == 'type' and nf2 == 2:
+            part['C_single'] = slice(sl['f2'].start, sl['f2'].start + 1)
+            part['C_multi'] = slice(sl['f2'].start + 1, sl['f2'].stop)
+        else:
+            part['C_single'] = slice(0, 0); part['C_multi'] = sl['f2']
+        B = {k: np.einsum('ij,ij->i', Zm[:, v], Bd[:, v]) if v.stop > v.start else np.zeros(n_boot) for k, v in part.items()}
+        B['observed'] = Om
+        B['residual'] = Om - (B['C_water'] + B['C_history'] + B['C_fire'] + B['C_other'])
+        B['other_single'] = B['residual'] + B['C_single']
+        out = []
+        for k in cols:
+            b = B[k]
+            lo, hi = np.nanpercentile(b, [2.5, 97.5])
+            p = min(1.0, 2 * min(np.mean(b <= 0), np.mean(b >= 0)))
+            out += [lo, hi, p]
+        return out
 
     def add_best_spei(self, P):
         ## 2026-12-03: current-year GS SPEI at each pixel's best scale (best_scale_LAI_detrended.df)
@@ -1173,15 +1218,18 @@ class Veg_GAMM(Veg_trend_decomposition):
         if self.water_var == 'SPEI_best':
             P = self.add_best_spei(P)
         cur, tr, parts = [], [], []
-        pl = ['observed', 'C_water', 'C_history', 'C_single', 'C_multi', 'C_fire', 'C_other', 'residual']
+        pl = ['observed', 'C_water', 'C_history', 'C_single', 'C_multi', 'C_fire', 'C_other', 'residual', 'other_single']
         for g in self.groups_fit:
             c, t, sl_ = self.fit_group(P[P['group'] == g])
+            sl_['other_single'] = sl_['residual'] + sl_['C_single']   ## 2026-12-03: slide attribution, single-year in 'other'
             for sub, m in [('all', np.ones(len(sl_), bool))]:   ## all megadrought pixels of the group only
                 ww = sl_['area_weight'].values[m]
                 row = [g, sub, int(m.sum())]
                 for k in pl:
                     v = sl_[k].values[m]; ok = np.isfinite(v)
                     row.append(np.sum(v[ok] * ww[ok]) / np.sum(ww[ok]))
+                ## 2026-12-03: 95% CI and p of each part by 1 deg block bootstrap (1000 draws of blocks with replacement)
+                row += self.block_boot(sl_[m], pl)
                 parts.append(row)
             cur += [[g] + r for r in c]
             tr.append([g] + t)
@@ -1190,7 +1238,8 @@ class Veg_GAMM(Veg_trend_decomposition):
         cur.to_csv(self.outdir2 + 'GAMM_curves.csv', index=False)
         tr = pd.DataFrame(tr, columns=['group', 'trend_per_decade', 'se', 'R2_within', 'n', 'n_pix', 'n_post_fire'])
         tr.to_csv(self.outdir2 + 'GAMM_trend.csv', index=False)
-        parts = pd.DataFrame(parts, columns=['group', 'pixels', 'n_pix'] + pl)
+        parts = pd.DataFrame(parts, columns=['group', 'pixels', 'n_pix'] + pl +
+                             [f'{k}_{q}' for k in pl for q in ['lo', 'hi', 'p']])
         parts.to_csv(self.outdir2 + 'GAMM_trend_parts.csv', index=False)
         print(parts.round(2).to_string())
         hist_lab = 'Accumulated deficit of the drought before t' if self.history == 'sev_prev' else 'Drought years just before t'
@@ -1300,7 +1349,7 @@ class Veg_driver_trends(Veg_GAMM):
         rr = np.array([p[0] for p in D.index]); cc = np.array([p[1] for p in D.index])
         burn = frac[np.isin(fy, self.years2)][:, rr, cc].T   ## pixel x year 2000-2024
         fire_all = T.load_df(self.mtbs_dir + 'MTBS_fire.df')['burn_frac_2000_2024'].reindex(D.index).fillna(0).values
-        rows = []
+        rows, dtype_rows, dtype_series = [], [], []
         for g in self.groups_sel:
             m = (D['group'] == g).values
             w = D['area_weight'].values[m].astype(float)
@@ -1309,6 +1358,20 @@ class Veg_driver_trends(Veg_GAMM):
             Ag = A[m]; okp = np.isfinite(Ag[:, show]).all(axis=1)
             Ag = np.where(np.isfinite(Ag[okp]), Ag[okp], 0.0)
             dry = Ag <= M.dry_thr
+            ## 2026-12-03: length of the dry run (GS SPEI12 <= -1) each year belongs to (forward + backward count over
+            ##   all years); single-year drought = run of 1 year, multiyear = run >= 2; % of the group's area per year
+            fwd = np.zeros(dry.shape, int); bwd = np.zeros(dry.shape, int)
+            for k in range(dry.shape[1]):
+                fwd[:, k] = np.where(dry[:, k], (fwd[:, k - 1] if k else 0) + 1, 0)
+            for k in range(dry.shape[1] - 1, -1, -1):
+                bwd[:, k] = np.where(dry[:, k], (bwd[:, k + 1] if k < dry.shape[1] - 1 else 0) + 1, 0)
+            run = np.where(dry, fwd + bwd - 1, 0)[:, show]
+            wp = w[okp]
+            for typ, msk in [('single', run == 1), ('multi', run >= 2)]:
+                share = (msk * wp[:, None]).sum(axis=0) / wp.sum() * 100
+                lr_t = stats.linregress(self.years2, share)
+                dtype_rows.append([g, typ, share.mean(), lr_t.slope * 10, lr_t.pvalue])
+                dtype_series.append([g, typ] + list(share))
             sev = M.series(dry, np.where(dry, M.dry_thr - Ag, 0), w[okp])['severity'][show]
             ok2 = np.isfinite(sev)
             lr_s = stats.linregress(self.years2[ok2], sev[ok2])
@@ -1318,91 +1381,164 @@ class Veg_driver_trends(Veg_GAMM):
                          np.sum(fire_all[m] * w) / w.sum() * 100])
         tab = pd.DataFrame(rows, columns=['group', 'SPEI_best_trend', 'q25', 'q75', 'deficit_trend', 'deficit_p',
                                           'burned_trend', 'burned_p', 'burned_area_2000_2024_%'])
+        ## 2026-12-03: b, c = % of the group's area in a single-year / multiyear drought each year, OLS trend 2000-2024
+        ##   (% points per decade); yearly series -> veg_drought_type_area.csv
+        fq = pd.DataFrame(dtype_rows, columns=['group', 'type', 'share_mean_%', 'share_trend', 'share_p'])
+        pd.DataFrame(dtype_series, columns=['group', 'type'] + [int(v) for v in self.years2]).to_csv(
+            self.outdir2 + 'veg_drought_type_area.csv', index=False)
+        for typ in ['single', 'multi']:
+            t_ = fq[fq['type'] == typ].set_index('group').reindex(tab['group'])
+            for k in ['share_mean_%', 'share_trend', 'share_p']:
+                tab[f'{typ}_{k}'] = t_[k].values
         tab.to_csv(self.outdir2 + 'veg_driver_trends.csv', index=False)
         print(tab.round(3).to_string())
         parts = pd.read_csv(self.outdir2 + 'GAMM_trend_parts.csv')
         gl = self.groups_sel
         cols = [self.group_colors[g] for g in gl]
         y = np.arange(len(gl))[::-1]
-        with plt.rc_context(self.font):
-            fig, axs = plt.subplots(1, 5, figsize=(36, 7.2), gridspec_kw={'width_ratios': [1, 1, 1, 1, 1.45], 'wspace': 0.32})   ## 2026-12-03: + response to single / multiyear drought
-            ## a
-            ax = axs[0]
-            ax.barh(y, tab['SPEI_best_trend'], color=cols, height=0.62)
-            ax.errorbar(tab['SPEI_best_trend'], y, xerr=[tab['SPEI_best_trend'] - tab['q25'], tab['q75'] - tab['SPEI_best_trend']],
-                        fmt='none', ecolor='0.3', lw=2, capsize=5)
-            ax.set_yticks(y); ax.set_yticklabels(gl, fontsize=21)
-            ax.set_xlabel('SPEI trend (per decade)')
-            ax.set_title('a  Drying (own timescale)', loc='left', fontweight='bold', fontsize=19)
-            ## b
-            ax = axs[1]
-            ax.barh(y, tab['deficit_trend'], color=cols, height=0.62)
-            for yi, v, p in zip(y, tab['deficit_trend'], tab['deficit_p']):
-                ax.text(v + 0.02 * np.sign(v if v else 1), yi, self.p_fmt(p), va='center', ha='left' if v >= 0 else 'right', fontsize=15)
-            ax.set_yticks(y); ax.set_yticklabels([])
-            lo_b = min(0, tab['deficit_trend'].min()); hi_b = max(0, tab['deficit_trend'].max())
-            ax.set_xlim(lo_b - 0.45 * (hi_b - lo_b) * (lo_b < 0), hi_b + 0.45 * (hi_b - lo_b))   ## room for the p values
-            ax.set_xlabel('Deficit trend (per decade)')
-            ax.set_title('b  Deepening droughts', loc='left', fontweight='bold', fontsize=19)
-            ## c: response to the drought before t (GAMM f2, vs no drought before)
-            ax = axs[2]
-            cur = pd.read_csv(self.outdir2 + 'GAMM_curves.csv')
-            for yi, g in zip(y, gl):
-                c2 = cur[(cur['group'] == g) & (cur['term'] == 'f2')].sort_values('x')
-                for k, (mk, fc, lab) in enumerate([('o', 'white', 'single-year'), ('o', self.group_colors[g], 'multiyear')]):
-                    r = c2.iloc[k]
-                    ax.errorbar(r['f'], yi + (0.17 if k == 0 else -0.17), xerr=[[r['f'] - r['lo']], [r['hi'] - r['f']]],
-                                fmt=mk, ms=13, mfc=fc, mec=self.group_colors[g], mew=2.5, color=self.group_colors[g],
-                                lw=2.5, capsize=4, label=lab if g == gl[-1] else None)
-            ax.set_yticks(y); ax.set_yticklabels([])
-            ax.set_xlabel('Effect on LAI (%)')
-            from matplotlib.lines import Line2D
-            hd = [Line2D([], [], marker='o', ls='', ms=12, mfc='white', mec='0.3', mew=2.5, label='single-year'),
-                  Line2D([], [], marker='o', ls='', ms=12, mfc='0.3', mec='0.3', label='multiyear')]
-            ax.legend(handles=hd, frameon=False, fontsize=16, loc='upper center', bbox_to_anchor=(0.5, -0.2), ncol=2,
-                      title='drought just before', title_fontsize=16)
-            ax.set_title('c  Who is hurt by it?', loc='left', fontweight='bold', fontsize=19)
-            ## d: fire
-            ax = axs[3]
-            ax.barh(y, tab['burned_area_2000_2024_%'], color=cols, height=0.62)
-            for yi, v in zip(y, tab['burned_area_2000_2024_%']):
-                ax.text(v + 0.8, yi, f'{v:.0f}%', va='center', fontsize=17)
-            ax.set_yticks(y); ax.set_yticklabels([])
-            ax.set_xlabel('Area burned 2000–2024 (%)')
-            ax.set_xlim(0, tab['burned_area_2000_2024_%'].max() * 1.25)
-            ax.set_title('d  Fire', loc='left', fontweight='bold', fontsize=19)
-            ## e: model contributions
-            ax = axs[4]
-            keys = [(g, 'all') for g in gl]
-            labs = gl
-            yd = np.arange(len(keys))[::-1]
-            comp = [('water deficit', '#4393C3'), ('single-year drought', '#F4A582'), ('multiyear drought', '#B2182B'),
-                    ('fire', '#FF7F00'), ('other', '#BDBDBD')]
-            h = 0.16
-            for k, (cname, c) in enumerate(comp):
-                vals = []
-                for gk, sk in keys:
-                    r = parts[(parts['group'] == gk) & (parts['pixels'] == sk)].iloc[0]
-                    vals.append({'water deficit': r['C_water'], 'single-year drought': r['C_single'],
-                                 'multiyear drought': r['C_multi'], 'fire': r['C_fire'],
-                                 'other': r['C_other'] + r['residual']}[cname])
-                ax.barh(yd + (2 - k) * h, vals, height=h, color=c, label=cname)
-            obs = [parts[(parts['group'] == gk) & (parts['pixels'] == sk)]['observed'].values[0] for gk, sk in keys]
-            ax.scatter(obs, yd, marker='D', s=170, color='k', zorder=5, label='observed LAI trend')
+        from matplotlib.lines import Line2D
+        def bars(ax, vals, ps, xlabel, title, labels=False, note=None, err=None):
+            ax.barh(y, vals, color=cols, height=0.62)
+            if err is not None:   ## a: 25-75% of the pixel trends instead of p
+                ax.errorbar(vals, y, xerr=err, fmt='none', ecolor='0.3', lw=2, capsize=5)
+            span = max(np.nanmax(np.abs(vals)), 1e-6)
+            if ps is not None:   ## 2026-12-03 (slide): stars instead of p, right of the bar end or of 0
+                for i, (yi, v, p) in enumerate(zip(y, vals, ps)):
+                    st = '**' if p < 0.01 else ('*' if p < 0.05 else 'n.s.')
+                    txt = st + (f'  ({note[i]})' if note is not None else '')
+                    ax.text(max(v, 0) + 0.04 * span, yi, txt, va='center', ha='left',
+                            fontsize=20 if st != 'n.s.' else 15, color='0.25')
+            lo_ = min(0, np.nanmin(vals)); hi_ = max(0, np.nanmax(vals)); rg = hi_ - lo_
+            if ps is not None:
+                ax.set_xlim(lo_ - 0.1 * rg * (lo_ < 0), hi_ + (0.9 if note is not None else 0.35) * rg)   ## room for the stars
+            ax.set_yticks(y); ax.set_yticklabels(gl if labels else [], fontsize=21)
+            ax.set_xlabel(xlabel)
+            ax.set_title(title, loc='left', fontweight='bold', fontsize=19)
             ax.axvline(0, color='k', lw=1)
-            ax.set_yticks(yd); ax.set_yticklabels(labs, fontsize=19)
-            ax.yaxis.tick_right()
-            ax.set_xlabel('Contribution to the LAI trend (% per decade)')
-            ax.legend(frameon=False, fontsize=15, loc='upper center', bbox_to_anchor=(0.45, -0.2), ncol=3)
-            ax.set_title('e  What the model attributes the LAI trend to', loc='left', fontweight='bold', fontsize=19)
-            for ax in axs:
-                ax.spines[['top', 'right']].set_visible(False)
-                ax.axvline(0, color='k', lw=1)
-            axs[4].spines[['left']].set_visible(False); axs[4].spines[['right']].set_visible(True)
-            plt.savefig(self.outdir2 + 'Slide_forest_drivers.png', dpi=250, bbox_inches='tight')
-            plt.savefig(self.outdir2 + 'Slide_forest_drivers.pdf', bbox_inches='tight')
+            ax.spines[['top', 'right']].set_visible(False)
+        with plt.rc_context(self.font):
+            ## 2026-12-03 figure 1: four trends 2000-2024 by vegetation group
+            fig, axs = plt.subplots(1, 4, figsize=(30, 7.2), gridspec_kw={'wspace': 0.12})
+            bars(axs[0], tab['SPEI_best_trend'].values, None, 'SPEI trend (per decade)',
+                 'a  Water deficit (best-scale SPEI)', labels=True,
+                 err=[tab['SPEI_best_trend'] - tab['q25'], tab['q75'] - tab['SPEI_best_trend']])
+            bars(axs[1], tab['single_share_trend'].values, tab['single_share_p'].values, 'Trend (% of area per decade)',
+                 'b  Area in single-year drought')
+            bars(axs[2], tab['multi_share_trend'].values, tab['multi_share_p'].values, 'Trend (% of area per decade)',
+                 'c  Area in multiyear drought')
+            xl = np.array([axs[1].get_xlim(), axs[2].get_xlim()])
+            for ax in axs[1:3]:   ## same scale for single-year and multiyear
+                ax.set_xlim(xl[:, 0].min(), xl[:, 1].max())
+            bars(axs[3], tab['burned_trend'].values, tab['burned_p'].values, 'Burned area, % of area per decade',
+                 'd  Fire', note=[f'{v:.0f}% burned' for v in tab['burned_area_2000_2024_%']])
+            plt.savefig(self.outdir2 + 'Slide_forest_trends.png', dpi=250, bbox_inches='tight')
+            plt.savefig(self.outdir2 + 'Slide_forest_trends.pdf', bbox_inches='tight')
             plt.close()
-        print('saved Slide_forest_drivers')
+            ## figure 2 (2026-12-03): one column per vegetation group;
+            ##   a (top)    response: effect on LAI (% of mean) of SPEI = -1 (f1 at -1 vs 0), the year after a single-year /
+            ##              multiyear drought (f2), the first 10 years after fire (mean f3); 95% CI; * = CI excludes 0
+            ##   b (bottom) attribution of the LAI trend 2000-2024 (% per decade): observed | water deficit, single-year,
+            ##              multiyear drought, fire, other (residual); 95% CI by 1 deg block bootstrap + coefficient
+            ##              draws; ** p<0.01, * p<0.05
+            cur = pd.read_csv(self.outdir2 + 'GAMM_curves.csv')
+            fac = [('SPEI', '#4393C3'), ('Single', '#F4A582'), ('Multi', '#B2182B'), ('Fire', '#FF7F00')]
+            resp = []
+            for g in gl:
+                c1 = cur[(cur['group'] == g) & (cur['term'] == 'f1')].sort_values('x')
+                c2 = cur[(cur['group'] == g) & (cur['term'] == 'f2')].sort_values('x')
+                c3 = cur[(cur['group'] == g) & (cur['term'] == 'f3')].sort_values('x')
+                f0 = np.interp(0.0, c1['x'], c1['f'])
+                e1 = [np.interp(-1.0, c1['x'], c1[k]) - f0 for k in ['f', 'lo', 'hi']]
+                c3_ = c3[c3['x'].between(0, 10)]
+                e3 = [c3_[k].mean() for k in ['f', 'lo', 'hi']] if len(c3_) else [np.nan] * 3
+                for (lab, _), e in zip(fac, [e1, list(c2.iloc[0][['f', 'lo', 'hi']]), list(c2.iloc[1][['f', 'lo', 'hi']]), e3]):
+                    resp.append([g, lab] + list(e))
+            resp = pd.DataFrame(resp, columns=['group', 'factor', 'effect_%', 'lo', 'hi'])
+            resp.to_csv(self.outdir2 + 'veg_driver_response.csv', index=False)
+
+            def stars(p):
+                return '**' if p < 0.01 else ('*' if p < 0.05 else 'n.s.')
+
+            def label(ax, xi, v, lo, hi, txt):
+                top = v >= 0
+                yy = (max(hi, v) if top else min(lo, v))
+                span = np.diff(ax.get_ylim())[0]
+                ax.text(xi, yy + (0.03 if top else -0.03) * span, txt, ha='center', va='bottom' if top else 'top',
+                        fontsize=15 if txt != 'n.s.' else 13, color='0.3')
+
+            ## 2026-12-03: two figures - response (SI_forest_response) and attribution (slide, Slide_forest_attribution)
+            ng = len(gl)
+            fig_a, axa = plt.subplots(1, ng, figsize=(5.2 * ng, 5.6), gridspec_kw={'wspace': 0.12})
+            fig_b, axb = plt.subplots(1, ng, figsize=(5.2 * ng, 6.4), gridspec_kw={'wspace': 0.12})
+            axa = np.atleast_1d(axa); axb = np.atleast_1d(axb)
+            ## a: response
+            lo_t = np.nanmin(resp['lo']); hi_t = np.nanmax(resp['hi']); pad = 0.18 * (hi_t - lo_t)
+            for j, g in enumerate(gl):
+                ax = axa[j]
+                r = resp[resp['group'] == g]
+                xs = np.arange(len(fac))
+                ax.set_ylim(min(lo_t, 0) - pad, max(hi_t, 0) + pad)
+                ax.bar(xs, r['effect_%'], color=[c for _, c in fac], width=0.65,
+                       yerr=[np.clip(r['effect_%'] - r['lo'], 0, None), np.clip(r['hi'] - r['effect_%'], 0, None)],
+                       error_kw={'ecolor': '0.25', 'lw': 1.8, 'capsize': 5})
+                for xi, (_, q) in zip(xs, r.iterrows()):
+                    sig = (q['lo'] > 0) or (q['hi'] < 0)
+                    label(ax, xi, q['effect_%'], q['lo'], q['hi'], '*' if sig else 'n.s.')
+                ax.set_xticks(xs); ax.set_xticklabels([l for l, _ in fac], fontsize=16)
+                ax.set_title(g, fontsize=20, fontweight='bold', color=self.group_colors[g])
+                if j == 0:
+                    ax.set_ylabel('Effect on LAI (%)')
+                else:
+                    ax.set_yticklabels([])
+            axa[0].text(-0.32, 1.16, 'Response of LAI to each factor  (SPEI: best scale, at −1)', transform=axa[0].transAxes,
+                        fontsize=21, fontweight='bold')
+            for ax in axa:
+                ax.axhline(0, color='0.5', lw=1.3)
+                ax.spines[['top', 'right']].set_visible(False)
+            fig_a.savefig(self.outdir2 + 'SI_forest_response.png', dpi=250, bbox_inches='tight')
+            fig_a.savefig(self.outdir2 + 'SI_forest_response.pdf', bbox_inches='tight')
+            plt.close(fig_a)
+            ## b: attribution
+            ## 2026-12-03: single-year drought (contribution ~0, no trend in its frequency) is merged into 'Other'
+            comp = [('observed', 'Observed', '0.35'), ('C_water', 'SPEI trend', '#4393C3'),
+                    ('C_multi', 'Multi', '#B2182B'), ('C_fire', 'Fire', '#FF7F00'), ('other_single', 'Other', '#BDBDBD')]
+            vals = np.array([[parts.loc[parts['group'] == g, c].values[0] for c, _, _ in comp] for g in gl])
+            los = np.array([[parts.loc[parts['group'] == g, c + '_lo'].values[0] for c, _, _ in comp] for g in gl])
+            his = np.array([[parts.loc[parts['group'] == g, c + '_hi'].values[0] for c, _, _ in comp] for g in gl])
+            lo_b = np.nanmin(los); hi_b = np.nanmax(his); pad = 0.18 * (hi_b - lo_b)
+            xs = np.array([0, 1.6, 2.6, 3.6, 4.6])   ## gap after observed
+            for j, g in enumerate(gl):
+                ax = axb[j]
+                ax.set_ylim(min(lo_b, 0) - pad, max(hi_b, 0) + pad)
+                ax.bar(xs, vals[j], color=[c for _, _, c in comp], width=0.75,
+                       yerr=[np.clip(vals[j] - los[j], 0, None), np.clip(his[j] - vals[j], 0, None)],
+                       error_kw={'ecolor': '0.25', 'lw': 1.8, 'capsize': 5})
+                ax.axvline(0.8, color='0.4', ls='--', lw=1.3)
+                for k, (c, _, _) in enumerate(comp):
+                    p = parts.loc[parts['group'] == g, c + '_p'].values[0]
+                    label(ax, xs[k], vals[j, k], los[j, k], his[j, k], stars(p))
+                ax.set_xticks(xs); ax.set_xticklabels([l for _, l, _ in comp], fontsize=18, rotation=35, ha='right')   ## slide: larger
+                ax.set_title(g, fontsize=20, fontweight='bold', color=self.group_colors[g])
+                if j == 0:
+                    ax.set_ylabel('LAI trend 2000–2024\n(% per decade)')
+                else:
+                    ax.set_yticklabels([])
+            for ax in axb:
+                ax.axhline(0, color='0.5', lw=1.3)
+                ax.spines[['top', 'right']].set_visible(False)
+            plt.figure(fig_b.number)
+            plt.savefig(self.outdir2 + 'Slide_forest_attribution.png', dpi=250, bbox_inches='tight')
+            plt.savefig(self.outdir2 + 'Slide_forest_attribution.pdf', bbox_inches='tight')
+            plt.close()
+        print('saved Slide_forest_trends, Slide_forest_attribution')
+
+    def slope_rows(self, Y, x):
+        ## OLS slope of every row of Y against x (rows with NaN: slope on finite values)
+        ok = np.isfinite(Y)
+        xm = np.where(ok, x[None, :], np.nan)
+        xc = xm - np.nanmean(xm, axis=1)[:, None]
+        yc = Y - np.nanmean(np.where(ok, Y, np.nan), axis=1)[:, None]
+        return np.nansum(xc * yc, axis=1) / np.nansum(xc ** 2, axis=1)
 
     def p_fmt(self, p):
         return f'p = {p:.3f}' if p >= 0.001 else f'p = {p:.1e}'
@@ -1416,7 +1552,7 @@ def main():
     # Veg_panel_drought().run()   ## 2026-12-03: same panel for all five vegetation groups + LAI AR1 (done)
     # Veg_trend_decomposition().run()   ## 2026-12-03: LAI trend 2000-2024 split into current year / multiyear drought / fire / residual (done)
     # Veg_trend_event().run()   ## 2026-12-03: drought as trend (own best-scale SPEI) and as events (duration / severity / frequency) (done)
-    Veg_GAMM().run()   ## 2026-12-03: a_i + f1(best-scale SPEI) + single-year + multiyear drought before t + f3(years since fire), no time term
+    Veg_GAMM().run()   ## 2026-12-03 (rerun: + other_single): a_i + f1(best-scale SPEI) + single-year + multiyear drought before t + f3(years since fire), no time term
     Veg_driver_trends().run()   ## 2026-12-03 (slide): drying, deepening droughts, fire by vegetation group + model contributions
 
 
