@@ -795,12 +795,12 @@ class GS_LAI_SNU(GS_LAI_long_term):
 
 
 class GS_SIF_LHSIF(GS_LAI_long_term):
-    ## 2026-12-14: LHSIF far-red SIF (Zou et al. 2026, ESSD), monthly, 1995-2024, on the GIMMS4g 0.05 deg grid
+    ## 2026-12-14: LHSIF far-red SIF (Zou et al. 2026, ESSD), monthly, 1996-2024 (2026-12-14: 1995 incomplete, left out), on the GIMMS4g 0.05 deg grid
     ##   (LHSIF_processing.py) -> GS_LHSIF{WIN}.df; same pixels and growing-season window as GS_SNU{WIN}.df
     ## SIF can be slightly negative over sparse drylands, so negative values are kept (no fill-value filter here:
     ##   fill values were set to NaN when the dic was made); columns renamed GS_LAI -> GS_SIF after the run
     def __init__(self):
-        super().__init__('LHSIF', data_root + rf'LHSIF\dic\\', 1995, 2024)
+        super().__init__('LHSIF', data_root + rf'LHSIF\dic\\', 1996, 2024)
 
     def run(self):
         super().run()
@@ -844,7 +844,7 @@ def main():
     # GS_LAI_GIMMS().run()                ## GS_GIMMS{WIN}.df (done)
     # Growing_season_definition().run()   ## 2026-11-23: maps of start / end / peak / length with the active window
     # GS_LAI_GLOBMAP().run()            ## 2026-12-03: GS_GLOBMAP{WIN}.df, 1982-2023
-    GS_SIF_LHSIF().run()                ## 2026-12-14: GS_LHSIF{WIN}.df, 1995-2024
+    GS_SIF_LHSIF().run()                ## 2026-12-14: GS_LHSIF{WIN}.df, 1996-2024
 
 
 if __name__ == '__main__':
