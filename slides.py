@@ -395,18 +395,19 @@ class Figure2(Slide_figure):
         self.vod_cell_csv = self.result2w + rf'04_water_carbon\VODCA_CXKu\VOD_GS_by_year.csv'
         self.vod_lookup = self.result2w + rf'04_water_carbon\VODCA_CXKu\lookup_0.25deg.csv'
         self.vod_pre = (1988, 1999)
-        self.colors = {'SNU': '#2E7D32', 'GIMMS': '#5B9BD5', 'VOD CXKu': '#6D4C41'}
+        self.colors = {'SNU': '#2E7D32', 'GIMMS': '#7B5EA7', 'VOD CXKu': '#6D4C41', 'GLOBMAP': '#3A78B5'}
         ## 2026-12-01: GIMMS muted (light grey, thinner): SNU is the main product, GIMMS only for support
-        self.gimms_muted = True
+        self.gimms_muted = False   ## 2026-12-03: three records now, GIMMS in its own colour (purple, GLOBMAP is blue)
         if self.gimms_muted:
             self.colors['GIMMS'] = '#B5B5B5'
+        self.step_style = True   ## 2026-12-05: a = period means (step) + faded lines, b = SNU in brown-green; False = old a / b
 
     def run(self):
         import cartopy.crs as ccrs
         from matplotlib.colors import BoundaryNorm
         rows = []
         lai = {}
-        for name, y0, y1 in [('SNU', 1982, 2024), ('GIMMS', 1982, 2020)]:
+        for name, y0, y1 in [('SNU', 1982, 2024), ('GIMMS', 1982, 2020), ('GLOBMAP', 1982, 2023)]:   ## 2026-12-03: + GLOBMAP V3
             obj = Long_LAI_time_series(name, y0, y1)
             df = obj.load()
             yrs = np.arange(y0, y1 + 1)
@@ -421,29 +422,62 @@ class Figure2(Slide_figure):
             ## 2026-11-30 (2nd): 2 x 2: a LAI | b dLAI map with its distribution (inset); c trend 2000-2024 map |
             ##   d trend classes by vegetation group
             fig = plt.figure(figsize=(16, 11))
-            gsp = fig.add_gridspec(2, 2, width_ratios=[1, 1.05], wspace=0.55, hspace=0.42)   ## 2026-12-03: 0.4 -> 0.55, longer 'GIMMS LAI4g' text hit the title of b
+            gsp = fig.add_gridspec(2, 2, width_ratios=[1, 1.05], wspace=0.65, hspace=0.42)   ## 2026-12-03: 0.4 -> 0.65, longer 'GIMMS LAI4g' text hit the title of b
             ## a: LAI (VOD moved to its own SI figure)
             ax = fig.add_subplot(gsp[0, 0])
             line_h0 = self.line_h
             self.line_h = line_h0 * 0.7   ## taller panel than the old layout: same line spacing in inches
-            ax.plot(lai['GIMMS'].index, lai['GIMMS'].values, color=self.colors['GIMMS'], lw=1.6 if self.gimms_muted else 2.4)
-            ax.plot(lai['SNU'].index, lai['SNU'].values, color=self.colors['SNU'], lw=3)
-            self.trend_lines(ax, lai['GIMMS'], self.colors['GIMMS'], rows, 'GIMMS LAI4g', k=0)   ## 2026-12-03: full product name
-            self.trend_lines(ax, lai['SNU'], self.colors['SNU'], rows, 'SNU', k=1)
+            if self.step_style:
+                ## 2026-12-05 (slide 5): as the SPEI of slide 4: thin faded yearly lines, the mean of each period
+                ##   (1982-1999, 2000-end) as a thick step, faint dashed trend after 2000; only the record names in
+                ##   the legend, the trends / p values / Welch tests in Slide_Figure2_trends.csv (backup slide)
+                import matplotlib.lines as mlines
+                from scipy.stats import ttest_ind
+                handles = []
+                for nm, lab, lw in [('SNU', 'SNU LAI (1982–2024)', 1.8), ('GLOBMAP', 'GLOBMAP V3 (1982–2023)', 1.3),
+                                    ('GIMMS', 'GIMMS LAI4g (1982–2020)', 1.3)]:
+                    sr = lai[nm].dropna()
+                    yy = sr.index.values.astype(int)
+                    col = self.colors[nm]
+                    ax.plot(yy, sr.values, color=col, lw=lw, alpha=0.45, zorder=2)
+                    pre_m, post_m = yy < self.split, yy >= self.split
+                    for m in (pre_m, post_m):
+                        ax.plot([yy[m][0], yy[m][-1]], [sr.values[m].mean()] * 2, color=col, lw=3.6, zorder=4,
+                                solid_capstyle='butt')
+                    sl, ic, _, pv, _ = stats.linregress(yy[post_m], sr.values[post_m])
+                    ax.plot(yy[post_m], sl * yy[post_m] + ic, color=col, lw=1.4, ls='--', alpha=0.5, zorder=3)
+                    rows.append([nm, f'{self.split}-{yy[-1]}', sl * 10, pv])
+                    sl0, _, _, pv0, _ = stats.linregress(yy, sr.values)
+                    rows.append([nm, f'{yy[0]}-{yy[-1]}', sl0 * 10, pv0])
+                    rows.append([nm, f'mean {self.split}-{yy[-1]} minus {yy[0]}-{self.split - 1} (Welch)',
+                                 sr.values[post_m].mean() - sr.values[pre_m].mean(),
+                                 ttest_ind(sr.values[post_m], sr.values[pre_m], equal_var=False).pvalue])
+                    handles.append(mlines.Line2D([], [], color=col, lw=3.6, label=lab))
+                ax.legend(handles=handles, loc='upper left', frameon=False, fontsize=14, handlelength=1.4,
+                          borderaxespad=0.1)
+                ax.set_ylim(top=ax.get_ylim()[1] + 0.35 * np.ptp(ax.get_ylim()))   ## room for the legend
+                ax.axvline(self.split, color='grey', lw=1.4, ls='--')
+            else:
+                ax.plot(lai['GIMMS'].index, lai['GIMMS'].values, color=self.colors['GIMMS'], lw=1.6)   ## 2026-12-03: as thin as GLOBMAP, SNU stays the thick line
+                ax.plot(lai['GLOBMAP'].index, lai['GLOBMAP'].values, color=self.colors['GLOBMAP'], lw=1.6)
+                ax.plot(lai['SNU'].index, lai['SNU'].values, color=self.colors['SNU'], lw=3)
+                self.trend_lines(ax, lai['GIMMS'], self.colors['GIMMS'], rows, 'GIMMS LAI4g', k=0)   ## 2026-12-03: full product name
+                self.trend_lines(ax, lai['GLOBMAP'], self.colors['GLOBMAP'], rows, 'GLOBMAP', k=1)
+                self.trend_lines(ax, lai['SNU'], self.colors['SNU'], rows, 'SNU', k=2)
+                ax.axvline(self.split, color='grey', lw=1.2, ls=':')
             ax.axhline(0, color='grey', lw=0.8)
-            ax.axvline(self.split, color='grey', lw=1.2, ls=':')
             ax.set_xlim(self.years[0], self.years[-1])
             ax.set_ylabel('LAI (%)')
             ax.spines[['top', 'right']].set_visible(False)
-            self.letter(ax, 'a', n_lines=1)
+            self.letter(ax, 'a', n_lines=0 if self.step_style else 2)   ## 2026-12-03: three records
             self.line_h = line_h0
             ## b: dLAI map + area-weighted distribution of dLAI (inset over the Pacific)
             ax = fig.add_subplot(gsp[0, 1], projection=ccrs.PlateCarree())
             bounds = np.arange(-20, 20.1, 4)
-            cmap_b = plt.get_cmap('RdBu')
+            cmap_b = plt.get_cmap('BrBG' if self.step_style else 'RdBu')   ## 2026-12-05: green = gain, brown = loss (as the classes)
             im = ax.imshow(self.pix_map(lai_d, 'delta'), cmap=cmap_b, norm=BoundaryNorm(bounds, 256, extend='both'),
                            extent=self.extent, transform=ccrs.PlateCarree(), interpolation='nearest')
-            self.map_axes(ax, 'ΔLAI (2000-24 − 1982-99, %)', 'b')
+            self.map_axes(ax, 'SNU LAI: mean 2000–24 vs 1982–99 (%)' if self.step_style else 'ΔLAI (2000-24 − 1982-99, %)', 'b')   ## 2026-12-05: name the product
             cb = fig.colorbar(im, ax=ax, shrink=0.9, ticks=[-20, -10, 0, 10, 20], extend='both', pad=0.03)
             cb.ax.tick_params(labelsize=self.map_fs)
             dv = lai_d['delta'].values
@@ -463,7 +497,11 @@ class Figure2(Slide_figure):
             ins.spines[['top', 'right']].set_visible(False)
             ins.patch.set_alpha(0.85)
             pos = np.sum(wd[okd & (dv > 0)]) / np.sum(wd[okd]) * 100
-            ins.text(0.02, 0.97, f'>0: {pos:.0f}%', transform=ins.transAxes, ha='left', va='top', fontsize=12)
+            if self.step_style:   ## 2026-12-05: share of pixels with any rise, not a share of significant rises
+                ax.text(0.0, -0.13, f'Any rise in mean LAI: {pos:.0f}% of area (not tested for significance)',
+                        transform=ax.transAxes, ha='left', va='top', fontsize=13, color='0.3')   ## 2026-12-05: under the map, clear of land
+            else:
+                ins.text(0.02, 0.97, f'>0: {pos:.0f}%', transform=ins.transAxes, ha='left', va='top', fontsize=12)
             ## c: LAI trend 2000-2024 per pixel, OLS p < 0.05: is it stable after the step?
             from matplotlib.colors import ListedColormap
             import matplotlib.patches as mpatches
@@ -522,6 +560,112 @@ class Figure2(Slide_figure):
             ax.set_ylabel('VOD (%)')
             ax.spines[['top', 'right']].set_visible(False)
             self.save('Slide_FigureS_VOD', rows_v)
+        self.slide_figure(lai, lai_d, lai_c)   ## 2026-12-08
+
+    def slide_figure(self, lai, lai_d, lai_c):
+        ## 2026-12-08 (slide 'Water availability dropped around 2000, but leaf area did not'): laid out as the SPEI
+        ##   slide: left column a = yearly LAI of the three records (thicker lines) with the mean of 1982-1999 and of
+        ##   2000-end only (no trend lines); c = OLS trend after 2000 of each record (% per decade, ** p < 0.01,
+        ##   * p < 0.05, n.s.); right b = SNU dLAI map over the full height (inset: area distribution)
+        ## output: Slide_Figure2_column.png / .pdf, Slide_Figure2_column_trends.csv
+        import cartopy.crs as ccrs
+        import matplotlib.lines as mlines
+        from matplotlib.colors import BoundaryNorm
+        recs = [('SNU', 'SNU LAI (1982–2024)', 'SNU'), ('GLOBMAP', 'GLOBMAP V3 (1982–2023)', 'GLOBMAP'),
+                ('GIMMS', 'GIMMS LAI4g (1982–2020)', 'GIMMS LAI4g')]
+        with plt.rc_context(self.font):
+            ## 2026-12-08 (2nd, Wen): no map and no panel letters on the slide: time series over the trend bars
+            ##   (one column, as the right column of the SPEI slide); the data info goes on the slide as text
+            with_map = False
+            if with_map:
+                fig = plt.figure(figsize=(16, 8.5))
+                gsp = fig.add_gridspec(2, 2, width_ratios=[1, 1.3], height_ratios=[1.35, 1], wspace=0.3, hspace=0.42)
+            else:
+                fig = plt.figure(figsize=(17, 6))   ## 2026-12-08 (3rd, Wen): side by side
+                gsp = fig.add_gridspec(1, 2, width_ratios=[1.6, 1], wspace=0.32)
+            ## a: yearly LAI + period means
+            ax = fig.add_subplot(gsp[0, 0] if with_map else gsp[0])
+            handles, tr = [], []
+            for nm, lab, short in recs:
+                sr = lai[nm].dropna()
+                yy = sr.index.values.astype(int)
+                col = self.colors[nm]
+                ax.plot(yy, sr.values, color=col, lw=2.6, alpha=0.6, zorder=2)
+                for m in (yy < self.split, yy >= self.split):
+                    ax.plot([yy[m][0], yy[m][-1]], [sr.values[m].mean()] * 2, color=col, lw=5, zorder=3,
+                            solid_capstyle='butt')
+                post = yy >= self.split
+                lr = stats.linregress(yy[post].astype(float), sr.values[post])
+                tr.append([short, f'{self.split}-{yy[-1]}', lr.slope * 10, lr.pvalue, col])
+                handles.append(mlines.Line2D([], [], color=col, lw=5, label=lab))
+            ax.axhline(0, color='grey', lw=0.8)
+            ax.set_xlim(self.years[0], self.years[-1])
+            ax.set_ylim(top=ax.get_ylim()[1] + 0.4 * np.ptp(ax.get_ylim()))   ## room for the legend
+            ax.legend(handles=handles, loc='upper left', frameon=False, fontsize=15, handlelength=1.4,
+                      borderaxespad=0.1)
+            ax.set_ylabel('LAI relative change (%)')   ## 2026-12-09 (Wen): was 'LAI (%)'
+            ax.set_xticks([1990, 2000, 2010, 2020])
+            ax.spines[['top', 'right']].set_visible(False)
+            if with_map:
+                ax.text(-0.14, 1.02, 'a', transform=ax.transAxes, fontsize=24, fontweight='bold', va='bottom')
+            ## c: trend after 2000 per record
+            ax = fig.add_subplot(gsp[1, 0] if with_map else gsp[1])
+            tr = pd.DataFrame(tr, columns=['record', 'period', 'trend_per_decade', 'p', 'color'])
+            tr.drop(columns='color').to_csv(self.outdir + 'Slide_Figure2_column_trends.csv', index=False)
+            xs = np.arange(len(tr))
+            ax.bar(xs, tr['trend_per_decade'], color=tr['color'], width=0.62)
+            span = np.ptp(np.r_[0, tr['trend_per_decade']])
+            for x, v, p in zip(xs, tr['trend_per_decade'], tr['p']):
+                st = '**' if p < 0.01 else ('*' if p < 0.05 else 'n.s.')
+                ax.text(x, v + (0.04 if v >= 0 else -0.04) * span, st, ha='center', va='bottom' if v >= 0 else 'top',
+                        fontsize=17 if st != 'n.s.' else 14, color='0.3')
+            ax.axhline(0, color='k', lw=1)
+            ax.set_xticks(xs)
+            ax.set_xticklabels(tr['record'], fontsize=17)
+            ax.set_ylim(min(0, tr['trend_per_decade'].min()) - 0.25 * span, max(0, tr['trend_per_decade'].max()) + 0.25 * span)
+            ax.set_ylabel(f'LAI trend after {self.split}\n(% per decade)')
+            ax.spines[['top', 'right']].set_visible(False)
+            if with_map:
+                ax.text(-0.14, 1.02, 'c', transform=ax.transAxes, fontsize=24, fontweight='bold', va='bottom')
+            if not with_map:
+                plt.savefig(self.outdir + 'Slide_Figure2_column.png', dpi=300, bbox_inches='tight')
+                plt.savefig(self.outdir + 'Slide_Figure2_column.pdf', bbox_inches='tight')
+                plt.close()
+                print(tr.drop(columns='color').round(3).to_string())
+                print('saved Slide_Figure2_column (no map)')
+                return
+            ## b: SNU dLAI map, full height
+            ax = fig.add_subplot(gsp[:, 1], projection=ccrs.PlateCarree())
+            bounds = np.arange(-20, 20.1, 4)
+            cmap_b = plt.get_cmap('BrBG')
+            norm_b = BoundaryNorm(bounds, 256, extend='both')
+            im = ax.imshow(self.pix_map(lai_d, 'delta'), cmap=cmap_b, norm=norm_b, extent=self.extent,
+                           transform=ccrs.PlateCarree(), interpolation='nearest')
+            self.map_axes(ax, 'SNU ΔLAI: 2000–2024 − 1982–1999 (%)', 'b')
+            cb = fig.colorbar(im, ax=ax, shrink=0.75, ticks=[-20, -10, 0, 10, 20], extend='both', pad=0.03)
+            cb.ax.tick_params(labelsize=self.map_fs)
+            dv = lai_d['delta'].values
+            wd = lai_c['area_weight'].reindex(lai_d.index).values if 'area_weight' in lai_c.columns else np.ones(len(dv))
+            okd = np.isfinite(dv) & np.isfinite(wd)
+            edges = np.concatenate([[-np.inf], bounds, [np.inf]])
+            hist = np.array([np.sum(wd[okd & (dv >= edges[k]) & (dv < edges[k + 1])]) for k in range(len(edges) - 1)])
+            hist = hist / hist.sum() * 100
+            mids = np.concatenate([[bounds[0] - 2], (bounds[:-1] + bounds[1:]) / 2, [bounds[-1] + 2]])
+            ins = ax.inset_axes([0.07, 0.07, 0.2, 0.18])
+            ins.bar(np.arange(len(hist)), hist, width=0.9, color=[cmap_b(norm_b(m)) for m in mids], edgecolor='none')
+            ins.set_xticks([0, len(hist) // 2, len(hist) - 1])
+            ins.set_xticklabels(['<-20', '0', '>20'], fontsize=10)
+            ins.set_yticks([])
+            ins.spines[['top', 'right']].set_visible(False)
+            ins.patch.set_alpha(0.85)
+            fig.canvas.draw()   ## colour bar as tall as the map
+            pm = ax.get_position(); pc = cb.ax.get_position()
+            cb.ax.set_position([pc.x0, pm.y0, pc.width, pm.height])
+            plt.savefig(self.outdir + 'Slide_Figure2_column.png', dpi=300, bbox_inches='tight')
+            plt.savefig(self.outdir + 'Slide_Figure2_column.pdf', bbox_inches='tight')
+            plt.close()
+        print(tr.drop(columns='color').round(3).to_string())
+        print('saved Slide_Figure2_column')
 
     def slope(self, arr, yrs, min_frac=0.8):
         ## OLS slope per decade of every row (NaN allowed; >= min_frac of the years needed)
@@ -757,10 +901,17 @@ class Figure3_sig(Figure3):
     ##   a  map of the best-scale r, significant positive pixels only (others grey)
     ##   b  area % with a significant positive r, all and per vegetation group (dashed: all)
     ## the best-scale map (Figure3) goes to the SI
+    title_a = 'r (LAI vs water availability), p < 0.05; grey: n.s.'   ## 2026-12-08 (Wen): was 'LAI vs SPEI'; water availability = SPEI (best scale)
+    fname = 'Slide_Figure3_LAI_SPEI_sig_r'
+    tab_name = 'sig_positive_r_area.csv'
+
+    def table(self):
+        return T.load_df(self.table_dir + 'best_scale_LAI_detrended.df')
+
     def run(self):
         import cartopy.crs as ccrs
         from matplotlib.colors import BoundaryNorm, ListedColormap
-        d = T.load_df(self.table_dir + 'best_scale_LAI_detrended.df')
+        d = self.table()
         d['sig_pos'] = (d['r_max'] > 0) & (d['p_max'] < 0.05)
         rows = []
         for g in ['All'] + self.groups5:
@@ -769,7 +920,7 @@ class Figure3_sig(Figure3):
             rows.append([g, int(m.sum()), w[d['sig_pos'].values[m]].sum() / w.sum() * 100,
                          d['sig_pos'].values[m].mean() * 100, np.nanmedian(d['r_max'].values[m])])
         tab = pd.DataFrame(rows, columns=['group', 'n_pix', 'sig_pos_area_pct', 'sig_pos_pixel_pct', 'median_r'])
-        tab.to_csv(self.table_dir + 'sig_positive_r_area.csv', index=False)
+        tab.to_csv(self.table_dir + self.tab_name, index=False)
         print(tab.round(2).to_string())
         bounds = [0.3, 0.4, 0.5, 0.6, 0.7, 0.8]
         cmap = ListedColormap(plt.get_cmap('RdBu')(np.linspace(0.6, 1.0, len(bounds) + 1)))
@@ -783,7 +934,7 @@ class Figure3_sig(Figure3):
             arr = self.pix_map(d.assign(r_sig=np.where(d['sig_pos'], d['r_max'], np.nan)), 'r_sig')
             im = ax.imshow(arr, cmap=cmap, norm=BoundaryNorm(bounds, cmap.N, extend='both'), extent=self.extent,
                            transform=ccrs.PlateCarree(), interpolation='nearest')
-            self.map_axes(ax, 'r (LAI vs SPEI), p < 0.05; grey: n.s.', 'a')
+            self.map_axes(ax, self.title_a, 'a')
             cb = fig.colorbar(im, ax=ax, shrink=0.8, pad=0.03, ticks=bounds, extend='both')
             cb.ax.tick_params(labelsize=self.map_fs)
             ax_a = ax
@@ -806,54 +957,106 @@ class Figure3_sig(Figure3):
             pm = ax_a.get_position()
             pb = ax.get_position()
             ax.set_position([pb.x0, pm.y0, pb.width, pm.height])
-            plt.savefig(self.outdir + 'Slide_Figure3_LAI_SPEI_sig_r.png', dpi=300, bbox_inches='tight')
-            plt.savefig(self.outdir + 'Slide_Figure3_LAI_SPEI_sig_r.pdf', bbox_inches='tight')
+            plt.savefig(self.outdir + self.fname + '.png', dpi=300, bbox_inches='tight')
+            plt.savefig(self.outdir + self.fname + '.pdf', bbox_inches='tight')
             plt.close()
-        print('saved Slide_Figure3_LAI_SPEI_sig_r')
+        print('saved', self.fname)
+
+
+class Figure3_precip(Figure3_sig):
+    ## 2026-12-07 (slide 3): as Figure3_sig, with precipitation instead of SPEI: does LAI follow rainfall from year
+    ##   to year? P = TerraClimate precipitation of the 12 months up to the end of the pixel's growing season
+    ##   (e.g. GS May-Sep -> Oct of the year before to Sep), so 1982 uses months of 1981.
+    ##   r = Pearson r of the detrended GS LAI (growing_LAI_rel) and the detrended 12-month P, 1982-2024 (n = 43);
+    ##   significant = r > 0 and p < 0.05. Same map / bars / colours as the SPEI version.
+    ## output: Slide_Figure3_LAI_P_sig_r.png / .pdf, sig_positive_r_area_P.csv, LAI_P_r.df (table_dir)
+    title_a = 'r (LAI vs precipitation), p < 0.05; grey: n.s.'
+    fname = 'Slide_Figure3_LAI_P_sig_r'
+    tab_name = 'sig_positive_r_area_P.csv'
+
+    def table(self):
+        from decoupling_drivers import Decoupling_drivers
+        from window_config import GS_TABLE
+        df = self.load()
+        info = df.groupby('pix')[['lon', 'lat', 'area_weight', 'landcover_type']].first()
+        m7 = self.group_masks(info)
+        info['group5'] = ''
+        for g, m in [('Forest', m7['Forest']), ('Shrub', m7['Shrub annual'] | m7['Shrub perennial']),
+                     ('Grass annual', m7['Grass annual']), ('Grass perennial', m7['Grass perennial']),
+                     ('Savanna', m7['Savanna'])]:
+            info.loc[m, 'group5'] = g
+        pix_list = list(info.index)
+        lai = df.pivot_table(index='pix', columns='year', values='growing_LAI_rel').reindex(index=info.index,
+                                                                                          columns=self.years).values
+        gs = T.load_df(result_root + rf'\Dataframe\growing_season\{GS_TABLE}')[['gs_start', 'gs_end']]
+        gs = gs.reindex(pd.Index(pix_list, tupleize_cols=False))
+        Dd = Decoupling_drivers()
+        ppt = Dd.monthly('ppt', pix_list, y0=self.years[0] - 1).reshape(len(pix_list), -1)   ## index 0 = Jan 1981
+        ny = len(self.years)
+        e = gs['gs_end'].values.astype(float)   ## month 1-12
+        P = np.full((len(pix_list), ny), np.nan)
+        ok_e = np.isfinite(e)
+        for k in range(ny):   ## 12 months ending in the GS end month of year k
+            end = 12 * (k + 1) + e[ok_e].astype(int) - 1   ## index of the GS end month (year k = 1982 + k)
+            idx = end[:, None] - np.arange(11, -1, -1)[None, :]
+            P[ok_e, k] = ppt[np.where(ok_e)[0][:, None], idx].sum(axis=1)
+        yrs = self.years.astype(float)
+        ok = np.isfinite(lai).all(axis=1) & np.isfinite(P).all(axis=1)
+        a, b = self.detrend(lai[ok], yrs), self.detrend(P[ok], yrs)
+        r = np.full(len(pix_list), np.nan)
+        r[ok] = np.sum(a * b, axis=1) / np.sqrt(np.sum(a ** 2, axis=1) * np.sum(b ** 2, axis=1))
+        t = r * np.sqrt((ny - 2) / (1 - r ** 2))
+        out = info.copy()
+        out['r_max'] = r   ## same column names as the SPEI table, for run()
+        out['p_max'] = 2 * stats.t.sf(np.abs(t), ny - 2)
+        out = out[ok]
+        T.save_df(out, self.table_dir + 'LAI_P_r.df')
+        print('pixels:', len(out), '| r > 0 and p < 0.05:',
+              round(((out['r_max'] > 0) & (out['p_max'] < 0.05)).mean() * 100, 1), '% of pixels')
+        return out
 
 
 def _figure1_column(self, mean_best, tab):
-    ## 2026-12-03: slide 4 right column: a = best-scale SPEI time series (as a of Slide_Figure1_best, thin lines =
-    ##   SPEI 3-48 months); b = trend 2000-2024 of the area-mean SPEI at each time scale and at the best scale
-    ##   (per decade, OLS; ** p<0.01, * p<0.05)
+    ## 2026-12-03: slide 4 right column (2026-12-04: panels c / d, the left column is a / b)
+    ## 2026-12-04: c = SPEI-3 (short term, teal) and SPEI-48 (long term, purple) instead of the best-scale SPEI:
+    ##   dashed line at 2000, mean of each period as a step (1982-1999, 2000-2024), OLS trend 2000-2024 of each
+    ##   (per decade); d = trend 2000-2024 of the area-mean SPEI at each time scale, SPEI-3 / SPEI-48 in the colours
+    ##   of c, the other scales grey; the best-scale bar left out (best scale no longer in c)
     ## output: Slide_Figure1_column.png / .pdf, Slide_Figure1_column_trends.csv
     yrs = mean_best.index.values
-    rows = []
+    show = [('SPEI03', 'Short-term SPEI (3 months)', '#21918C'), ('SPEI48', 'Long-term SPEI (48 months)', '#440154')]
+    show_col = {sc: c for sc, _, c in show}
     with plt.rc_context(self.font):
         fig = plt.figure(figsize=(9.5, 10))
         gsp = fig.add_gridspec(2, 1, height_ratios=[1.35, 1], hspace=0.38)
         ax = fig.add_subplot(gsp[0])
-        for sc in self.scales:
+        txt = []
+        for sc, lab, col in show:
             d = tab[tab['scale'] == sc].set_index('year').sort_index()['mean_SPEI']
-            if not d.empty:
-                ax.plot(d.index, d.values, color=self.scale_colors[sc], lw=1.2, alpha=0.6, zorder=2)
-        ax.plot(mean_best.index, mean_best.values, color=self.best_color, lw=3.6, zorder=3)
-        self.trend_lines(ax, mean_best, self.best_color, rows, 'best scale', show_name=False)
-        tt = ax.texts[-1]
-        tt.set_text(tt.get_text().replace('   ', '\n'))
-        tt.set_position((0.99, 0.86)); tt.set_ha('right'); tt.set_va('top')
+            d = d[(d.index >= yrs[0]) & (d.index <= yrs[-1])]
+            ## 2026-12-07 (Wen): thicker yearly lines + the mean of each period (1982-1999, 2000-2024) only;
+            ##   no dashed trend lines, no trend text (the trends are in panel d)
+            ax.plot(d.index, d.values, color=col, lw=2.6, alpha=0.6, zorder=2, label=lab)
+            for lo, hi in ((yrs[0], self.split - 1), (self.split, yrs[-1])):
+                m = d[(d.index >= lo) & (d.index <= hi)].mean()
+                ax.plot([lo, hi], [m, m], color=col, lw=5, zorder=3, solid_capstyle='butt')
         ax.axhline(0, color='grey', lw=0.8)
-        ax.axvline(self.split, color='grey', lw=1.2, ls=':')
         ax.set_xlim(yrs[0], yrs[-1])
-        ax.set_ylabel('SPEI (best scale)')
-        ax.text(0.995, 0.97, 'thin: SPEI 3-48 mo', transform=ax.transAxes, ha='right', va='top', fontsize=15,
-                color='grey')
+        ax.set_ylabel('SPEI')
+        ax.legend(loc='lower left', frameon=False, fontsize=15, handlelength=1.4, borderaxespad=0.1)
         ax.spines[['top', 'right']].set_visible(False)
         ax.set_xticks([1990, 2000, 2010, 2020])
-        ax.text(-0.12, 1.02, 'a', transform=ax.transAxes, fontsize=24, fontweight='bold', va='bottom')
-        ## b: trend after 2000 by time scale
+        ax.text(-0.12, 1.02, 'c', transform=ax.transAxes, fontsize=24, fontweight='bold', va='bottom')
+        ## d: trend after 2000 by time scale
         ax = fig.add_subplot(gsp[1])
         tr = []
         for sc in self.scales:
             d = tab[(tab['scale'] == sc) & (tab['year'] >= self.split)].set_index('year').sort_index()['mean_SPEI']
             lr = stats.linregress(d.index.values.astype(float), d.values)
-            tr.append([sc.replace('SPEI', '') + ' mo', lr.slope * 10, lr.pvalue, self.scale_colors[sc]])
-        d = mean_best[mean_best.index >= self.split]
-        lr = stats.linregress(d.index.values.astype(float), d.values)
-        tr.append(['best', lr.slope * 10, lr.pvalue, self.best_color])
+            tr.append([sc.replace('SPEI', '') + ' mo', lr.slope * 10, lr.pvalue, show_col.get(sc, '#BDBDBD')])
         tr = pd.DataFrame(tr, columns=['scale', 'trend_per_decade', 'p', 'color'])
         tr.drop(columns='color').to_csv(self.outdir + 'Slide_Figure1_column_trends.csv', index=False)
-        xs = np.arange(len(tr)) + np.r_[np.zeros(len(tr) - 1), 0.5]   ## best scale a bit apart
+        xs = np.arange(len(tr))
         ax.bar(xs, tr['trend_per_decade'], color=tr['color'], width=0.68)
         span = np.ptp(np.r_[0, tr['trend_per_decade']])
         for x, v, p in zip(xs, tr['trend_per_decade'], tr['p']):
@@ -867,12 +1070,54 @@ def _figure1_column(self, mean_best, tab):
         ax.set_ylabel('SPEI trend 2000-24\n(per decade)')
         ax.set_xlabel('SPEI time scale')
         ax.spines[['top', 'right']].set_visible(False)
-        ax.text(-0.12, 1.02, 'b', transform=ax.transAxes, fontsize=24, fontweight='bold', va='bottom')
+        ax.text(-0.12, 1.02, 'd', transform=ax.transAxes, fontsize=24, fontweight='bold', va='bottom')
         plt.savefig(self.outdir + 'Slide_Figure1_column.png', dpi=300, bbox_inches='tight')
         plt.savefig(self.outdir + 'Slide_Figure1_column.pdf', bbox_inches='tight')
         plt.close()
     print(tr.drop(columns='color').round(3).to_string())
     print('saved Slide_Figure1_column')
+    ## 2026-12-08 (Wen): the SPEI slide on its own: time series larger and longer, trend bars beside it, no letters
+    ## output: Slide_Figure1_wide.png / .pdf
+    with plt.rc_context(self.font):
+        fig = plt.figure(figsize=(18, 6.2))
+        gsp = fig.add_gridspec(1, 2, width_ratios=[2.5, 1], wspace=0.25)
+        ax = fig.add_subplot(gsp[0])
+        for sc, lab, col in show:
+            d = tab[tab['scale'] == sc].set_index('year').sort_index()['mean_SPEI']
+            d = d[(d.index >= yrs[0]) & (d.index <= yrs[-1])]
+            ax.plot(d.index, d.values, color=col, lw=3, alpha=0.55, zorder=2, label=lab)
+            ## 2026-12-09 (Wen, 2nd): back to the period means (1982-1999, 2000-2024), named in the legend
+            for lo, hi in ((yrs[0], self.split - 1), (self.split, yrs[-1])):
+                m = d[(d.index >= lo) & (d.index <= hi)].mean()
+                ax.plot([lo, hi], [m, m], color=col, lw=6, zorder=3, solid_capstyle='butt')
+        ax.axhline(0, color='grey', lw=0.8)
+        ax.axvline(self.split, color='0.35', lw=1.6, ls='--', zorder=1)   ## 2026-12-09: the 2000 line in the figure itself
+        ax.set_xlim(yrs[0], yrs[-1])
+        ax.set_ylabel('SPEI')
+        import matplotlib.lines as mlines
+        hs, ls_ = ax.get_legend_handles_labels()
+        hs.append(mlines.Line2D([], [], color='0.25', lw=6)); ls_.append('Mean, 1982–99 and 2000–24')
+        ax.legend(hs, ls_, loc='lower left', frameon=False, fontsize=17, handlelength=1.4, borderaxespad=0.1)
+        ax.spines[['top', 'right']].set_visible(False)
+        ax.set_xticks([1985, 1990, 1995, 2000, 2005, 2010, 2015, 2020])
+        ax = fig.add_subplot(gsp[1])
+        xs = np.arange(len(tr))
+        ax.bar(xs, tr['trend_per_decade'], color=tr['color'], width=0.68)
+        for x, v, p in zip(xs, tr['trend_per_decade'], tr['p']):
+            st = '**' if p < 0.01 else ('*' if p < 0.05 else 'n.s.')
+            ax.text(x, v + (0.04 if v >= 0 else -0.04) * span, st, ha='center', va='bottom' if v >= 0 else 'top',
+                    fontsize=17 if st != 'n.s.' else 13, color='0.3')
+        ax.axhline(0, color='k', lw=1)
+        ax.set_xticks(xs)
+        ax.set_xticklabels([t.replace(' mo', '') for t in tr['scale']], fontsize=17)
+        ax.set_ylim(min(0, tr['trend_per_decade'].min()) - 0.25 * span, max(0, tr['trend_per_decade'].max()) + 0.2 * span)
+        ax.set_ylabel('SPEI trend 2000-24\n(per decade)')
+        ax.set_xlabel('SPEI time scale (months)')
+        ax.spines[['top', 'right']].set_visible(False)
+        plt.savefig(self.outdir + 'Slide_Figure1_wide.png', dpi=300, bbox_inches='tight')
+        plt.savefig(self.outdir + 'Slide_Figure1_wide.pdf', bbox_inches='tight')
+        plt.close()
+    print('saved Slide_Figure1_wide')
 
 
 Figure1_best.column = _figure1_column
@@ -898,7 +1143,7 @@ class Figure3_column(Figure3):
             im = ax.imshow(self.pix_map(d.assign(code=code), 'code'), cmap=ListedColormap(cols),
                            norm=BoundaryNorm(np.arange(-0.5, len(names)), len(names)), extent=self.extent,
                            transform=ccrs.PlateCarree(), interpolation='nearest')
-            self.map_axes(ax, 'best SPEI scale (months)', 'a')
+            self.map_axes(ax, 'Which timescale best tracked leaf area?', 'a')   ## 2026-12-04: was 'best SPEI scale (months)'
             cb = fig.colorbar(im, ax=ax, shrink=0.9, pad=0.03, ticks=range(len(names)))
             cb.ax.set_yticklabels([n.replace('SPEI', '') for n in self.scales] + ['r ≤ 0'], fontsize=self.map_fs)
             ax = fig.add_subplot(gs[1])
@@ -914,7 +1159,7 @@ class Figure3_column(Figure3):
             ax.set_xlim(0, 100)
             ax.set_xlabel('Area (%)')
             ax.spines[['top', 'right']].set_visible(False)
-            ax.set_title('best scale by vegetation type', loc='left', fontsize=self.map_fs + 4)
+            ax.set_title('Forests tracked longer-term water availability', loc='left', fontsize=self.map_fs + 4)   ## 2026-12-04: was 'best scale by vegetation type'
             self.letter(ax, 'b')
             plt.savefig(self.outdir + 'Slide_Figure3_column.png', dpi=300, bbox_inches='tight')
             plt.savefig(self.outdir + 'Slide_Figure3_column.pdf', bbox_inches='tight')
@@ -1320,6 +1565,11 @@ class Figure6_bars(Figure6_simple):
         import cartopy.crs as ccrs
         D = T.load_df(self.trend_dff)
         D['lai_cls'] = D['trend'].map({'increasing': 'greening', 'no trend': 'no trend', 'declining': 'browning'})
+        ## 2026-12-09 (Wen): outside the megadrought area = study-area pixels (Figure1_best, all vegetated pixels with
+        ##   SPEI at the best scale) that are not megadrought pixels; the trend df holds megadrought pixels only
+        P = T.load_df(self.outdir + 'Slide_Figure1_best_pix.df')
+        D_out = P[~P['mega']]
+        print('pixels in the study area:', len(P), '| outside the megadrought area:', len(D_out))
         D = D[D['class'].isin(['decoupled', 'resistant', 'coupled'])]
         cols_hl = ['#A6DBA0', '#EBEBEB', '#B35806']   ## greening, no trend, browning (as in the map)
         rows_b = ['All', 'Forest', 'Savanna', 'Shrub', 'Grass annual', 'Grass perennial']
@@ -1334,6 +1584,23 @@ class Figure6_bars(Figure6_simple):
             ax = fig.add_subplot(gsp[0, 0], projection=ccrs.PlateCarree())
             self.class_map(fig, ax, D, 'lai_cls', self.lai_names, cols_hl,
                            f'LAI trend {self.split}-{self.years[-1]}', 'a')
+            ## 2026-12-09 (Wen): vegetated pixels outside the megadrought area hatched, with a legend entry
+            import matplotlib.patches as mpatches
+            if len(D_out):
+                mask = np.isfinite(self.pix_map(D_out.assign(v=1.0), 'v')).astype(float)
+                ny, nx = mask.shape
+                x0, x1, y0, y1 = self.extent
+                lon = x0 + (np.arange(nx) + 0.5) * (x1 - x0) / nx
+                lat = y1 - (np.arange(ny) + 0.5) * (y1 - y0) / ny
+                with plt.rc_context({'hatch.color': '0.55', 'hatch.linewidth': 0.6}):
+                    ax.contourf(lon, lat, mask, levels=[0.5, 1.5], colors='none', hatches=['////'],
+                                transform=ccrs.PlateCarree(), zorder=1)
+            hs = ax.get_legend().legend_handles if hasattr(ax.get_legend(), 'legend_handles') else ax.get_legend().legendHandles
+            labs = [t.get_text() for t in ax.get_legend().get_texts()]
+            hs = list(hs) + [mpatches.Patch(facecolor='white', edgecolor='0.55', hatch='////', linewidth=0.6)]
+            labs = labs + ['outside the megadrought area']
+            ax.legend(hs, labs, loc='upper center', bbox_to_anchor=(0.5, -0.08), ncol=2, frameon=False,
+                      fontsize=self.map_fs, handlelength=1.0, columnspacing=0.8)
             ax = fig.add_subplot(gsp[0, 2])
             y = np.arange(len(rows_b))[::-1].astype(float)
             y[1:] -= 0.35   ## All apart from the vegetation types
@@ -1629,8 +1896,19 @@ def main():
     # Figure4().run()
     # Figure8().run()
     # Figure6().run()   ## 2026-12-01: class name clear of the title in b (done)
-    Figure1_best().run()   ## 2026-12-03: also writes Slide_Figure1_column (slide 4 right: time series over trend by scale)
-    Figure3_column().run()   ## 2026-12-03: slide 4 left column, best scale map over area by vegetation type
+    # Figure1_best().run()   ## 2026-12-03: also writes Slide_Figure1_column (done)
+    # Figure3_column().run()   ## 2026-12-03: slide 4 left column (done)
+    # Figure2().run()   ## 2026-12-03: a with SNU, GIMMS LAI4g and GLOBMAP (done)
+    # Figure3_column().run()   ## 2026-12-04: slide 4 left column, new panel titles (done)
+    # Figure1_best().run()   ## 2026-12-04: slide 4 right column (Slide_Figure1_column): SPEI-3 / SPEI-48, period means, trends after 2000 (done)
+    # Figure3_precip().run()   ## (done) 2026-12-07: slide 3 with precipitation instead of SPEI
+    # Figure1_best().run()   ## (done) 2026-12-07: slide 4 c: thick lines + period means
+    # Figure3_sig().run()   ## (done) 2026-12-08: slide 4, title 'LAI vs water availability' (SPEI, data unchanged)
+    # Figure1_best().run()   ## (done) 2026-12-09: Slide_Figure1_wide, period means + legend entry
+    Figure6_bars().run()   ## 2026-12-09: slide 8 map, outside the megadrought area (from Slide_Figure1_best_pix.df) hatched + legend
+    # Figure2().run()   ## (done) 2026-12-09: LAI slide, y label 'LAI relative change (%)'
+    # Figure2().run()   ## (done) 2026-12-08: + Slide_Figure2_column (LAI slide as the SPEI slide: a means, c trend bars, b map)
+    # Figure2().run()   ## (done) 2026-12-05: slide 5, a = period means as steps, names only (stats in Slide_Figure2_trends.csv); b = SNU, brown-green
     # Figure6_simple().run()   ## 2026-12-01: slide 10, LAI trend within each class, simpler than Figure6 (kept)
     # Figure6_bars().run()   ## (done) 2026-12-03: slide 10, b = greening / no trend / browning area share by vegetation type
     # Figure4().run()   ## 2026-11-30: drivers (2026-12-01: d by vegetation group) of decoupled / coupled shown as binned shares + class LAI series

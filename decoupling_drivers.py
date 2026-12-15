@@ -1078,6 +1078,75 @@ class Decoupling_drivers_best(Decoupling_drivers_selected):
             plt.close()
         print('saved Fig_decoupling_RF_B', self.scale, '| n =', n)
 
+    def figure_B_slide(self, n_top=5):
+        ## 2026-12-03: slide 9 version of model B (decoupled vs coupled, from the saved SHAP sample, no refit)
+        ##   left : top n_top drivers, mean |SHAP| (%), simplified labels
+        ##   right: SHAP dependence of canopy density (LAI_pre) only, larger; x ranges where the binned median SHAP
+        ##          is > 0 shaded green (more likely to decouple), < 0 brown (more likely to couple); the LAI where
+        ##          the median curve crosses 0 is marked
+        ## output: Fig_decoupling_B_slide9{B_tag}.png / .pdf
+        import matplotlib.patches as mpatches
+        z = np.load(self.outdir + f'decoupling_RF_B_shap_{self.scale}{self.B_tag}.npz', allow_pickle=True)
+        feats = [str(f) for f in z['feats']]
+        sv, Xs = z['sv'], z['X']
+        imp = np.abs(sv).mean(axis=0)
+        res = pd.DataFrame({'driver': feats, 'kind': [self.kind(f) for f in feats], 'SHAP_%': imp / imp.sum() * 100})
+        res = res.sort_values('SHAP_%', ascending=False).reset_index(drop=True)
+        f_sk = self.outdir + f'decoupling_RF_B_skill_{self.scale}{self.B_tag}.csv'
+        auc = pd.read_csv(f_sk)['AUC_block_cv'].iloc[0] if os.path.isfile(f_sk) else None
+        short = {'LAI_pre': 'Canopy density (LAI) before 2000', 'summerP_share_all': 'Monsoon rainfall fraction\n(Jul–Sep, % of annual)',
+                 'summerP_share': 'Monsoon rainfall fraction\n(Jul–Sep, % of annual)', 'PFG_pre': 'Perennial herb cover',   ## 2026-12-04: was 'Summer rainfall share'
+                 'dP_ant': 'Less pre-season rainfall losses', 'AI_pre': 'Background aridity',
+                 'TRE_pre': 'Tree cover', 'SPEI_trend': 'SPEI trend 2000-2024', 'dT': 'Warming',
+                 'SHR_pre': 'Shrub cover', 'snow_share_all': 'Snow share'}
+        top = res.head(n_top).iloc[::-1]
+        green, brown = '#4DAC26', '#A6611A'
+        with plt.rc_context({'font.size': 24, 'axes.titlesize': 26, 'axes.labelsize': 26, 'xtick.labelsize': 22,
+                             'ytick.labelsize': 22}):
+            fig, axs = plt.subplots(1, 2, figsize=(20, 7.5), gridspec_kw={'width_ratios': [1, 1.15], 'wspace': 0.32})
+            ax = axs[0]
+            ax.barh(range(len(top)), top['SHAP_%'], color=[self.kind_colors[k] for k in top['kind']], height=0.7)
+            for yi, v in enumerate(top['SHAP_%']):
+                ax.text(v + 0.6, yi, f'{v:.0f}%', va='center', fontsize=21)
+            ax.set_yticks(range(len(top)))
+            ax.set_yticklabels([short.get(f, self.label_dic.get(f, f)) for f in top['driver']], fontsize=23)
+            ax.set_xlim(0, top['SHAP_%'].max() * 1.18)
+            ax.set_xlabel('Importance, mean |SHAP| (%)' + (f'\nAUC {auc:.2f} (block CV)' if auc is not None else ''))
+            # ax.set_title('What mattered most?', loc='left', fontweight='bold', fontsize=27)   ## 2026-12-05: no panel titles
+            ax.spines[['top', 'right']].set_visible(False)
+            ## right: canopy density
+            ax = axs[1]
+            j = feats.index('LAI_pre')
+            x, sh = Xs[:, j], sv[:, j]
+            lo, hi = np.nanquantile(x, [0.005, 0.99])
+            q = np.unique(np.nanquantile(x, np.linspace(0, 1, 25)))
+            b = np.clip(np.digitize(x, q[1:-1]), 0, len(q) - 2)
+            xm = np.array([np.median(x[b == k]) for k in range(len(q) - 1)])
+            sm = np.array([np.median(sh[b == k]) for k in range(len(q) - 1)])
+            k0 = np.where((sm[:-1] > 0) & (sm[1:] <= 0))[0]
+            x0 = xm[k0[0]] + (xm[k0[0] + 1] - xm[k0[0]]) * sm[k0[0]] / (sm[k0[0]] - sm[k0[0] + 1]) if len(k0) else np.nan
+            ax.axvspan(lo, x0, color=green, alpha=0.13, lw=0)
+            ax.axvspan(x0, hi, color=brown, alpha=0.13, lw=0)
+            ax.scatter(x, sh, s=7, color='0.55', alpha=0.25, lw=0)
+            ax.plot(xm, sm, color='k', lw=3.5)
+            ax.axhline(0, color='grey', lw=1.2)
+            ax.axvline(x0, color='k', lw=1.5, ls='--')
+            ax.text(x0, 0.55, f'  LAI ≈ {x0:.1f}', transform=ax.get_xaxis_transform(), ha='left', va='center', fontsize=22)
+            ax.text(0.03, 0.04, 'Leaf area gain', transform=ax.transAxes, ha='left', va='bottom', fontsize=23,   ## 2026-12-05: was 'More likely to decouple'
+                    color=green, fontweight='bold')
+            ax.text(0.97, 0.95, 'Leaf area loss', transform=ax.transAxes, ha='right', va='top', fontsize=23,   ## 2026-12-05: was 'More likely to couple'
+                    color=brown, fontweight='bold')
+            ax.set_xlim(lo, hi)
+            ax.set_xlabel('Canopy density (LAI) before 2000')   ## 2026-12-04
+            ax.set_ylabel('SHAP (log-odds)' if self.model == 'xgb' else 'SHAP')
+            # ax.set_title('Where was decoupling more likely?', loc='left', fontweight='bold', fontsize=27)   ## 2026-12-05: no panel titles
+            ax.spines[['top', 'right']].set_visible(False)
+            plt.savefig(self.outdir + f'Fig_decoupling_B_slide9{self.B_tag}.png', dpi=300, bbox_inches='tight')
+            plt.savefig(self.outdir + f'Fig_decoupling_B_slide9{self.B_tag}.pdf', bbox_inches='tight')
+            plt.close()
+        print('saved Fig_decoupling_B_slide9 | LAI_pre where the median SHAP crosses 0:', np.round(x0, 2))
+        print(res.head(n_top).round(1).to_string())
+
     def add_trend_t(self, df):
         ## SPEI_trend (best-scale GS SPEI, OLS 2000-2024, per decade) and dLAI_t (Welch t, GS LAI % of mean)
         info, lai, spei = Decoupling_regions_best().load_best()
@@ -1272,7 +1341,8 @@ def main():
     # Decoupling_drivers_best().run_B()   ## 2026-12-01: model B (decoupled vs coupled) figure for the main deck (done)
     # Decoupling_drivers_best().replot_B(auc=0.98)   ## 2026-12-03: redraw with the new class names and larger fonts
     # Decoupling_drivers_best().run_B()   ## 2026-12-03: refit with all-years monsoon / snow dependence (slide 9) (xgb and rf done)
-    Decoupling_drivers_best().replot_B()   ## 2026-12-03: xgb figure with the new names, top 4 drivers
+    # Decoupling_drivers_best().replot_B()   ## 2026-12-03: xgb figure with the new names, top 4 drivers (done)
+    Decoupling_drivers_best().figure_B_slide(n_top=4)   ## 2026-12-04: top 4   ## 2026-12-03: slide 9, top 5 importance + canopy density SHAP
     # Nodecline_lower_drivers().run()   ## 2026-12-02: no decline (Higher + Unchanged) vs Lower, + MYD, + SPEI trend (done)
     # LAI_pre_split_check().run()   ## 2026-11-28, SI (done)
     # RF_tuning_by_group().run()   ## 2026-11-28 (done)

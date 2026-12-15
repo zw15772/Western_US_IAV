@@ -584,6 +584,7 @@ class Data_processing_Globalmap:
         # self.extract_tif_from_shp()
         # self.scale()
         # self.MVC()
+
         #
         self.tif_to_dic()
         # self.spring_season_LAI_mean()
@@ -621,8 +622,8 @@ class Data_processing_Globalmap:
 
 
     def resample(self):
-        fdir=data_root + rf'\GIMMS4g\GIMMS_LAI4g_updated_20230216\TIFF\\'
-        outdir=data_root + rf'/GIMMS4g/resample_tif/'
+        fdir=data_root + rf'\GLOBMAP\\TIFF\\'
+        outdir=data_root + rf'/GLOBMAP/resample/'
         T.mk_dir(outdir)
         for f in tqdm(T.listdir(fdir)):
             if not f.endswith('.tif'):
@@ -642,7 +643,7 @@ class Data_processing_Globalmap:
 
     def extract_tif_from_shp(self):
         shp_f=data_root + 'basedata/Western_US_bountry/merged_western_US.shp'
-        fdir=data_root + rf'\GLOBMAP\TIFF\\'
+        fdir=data_root + rf'\GLOBMAP\resample\\'
         outdir=data_root + rf'/GLOBMAP/extract_tif/'
         T.mk_dir(outdir,force=True)
         for f in tqdm(os.listdir(fdir)):
@@ -783,9 +784,27 @@ class Data_processing_Globalmap:
             outpath=join(outdir, f)
             My_functions().align_tif(fpath,reference_path,outpath)
         pass
+    def resample_to_005(self):
+        ## 2026-12-03: GLOBMAP MVC (0.0727273 deg, 321 x 308) -> exactly the 0.05 deg grid of GIMMS4g\MVC (same
+        ##   origin and size), so the (r, c) keys of the dic are the pixels of growing_season.df; nearest neighbour
+        ##   (as the GIMMS resample), no data -999999
+        fdir = data_root + rf'\GLOBMAP\MVC\\'
+        outdir = data_root + rf'\GLOBMAP\MVC_005\\'
+        T.mk_dir(outdir, force=True)
+        ref = gdal.Open(data_root + rf'\GIMMS4g\MVC\\198201.tif')
+        gt = ref.GetGeoTransform()
+        bounds = (gt[0], gt[3] + gt[5] * ref.RasterYSize, gt[0] + gt[1] * ref.RasterXSize, gt[3])
+        print('reference grid:', ref.RasterYSize, 'x', ref.RasterXSize, '| bounds', bounds)
+        ref = None
+        for f in tqdm(T.listdir(fdir)):
+            if not f.endswith('.tif'):
+                continue
+            gdal.Warp(join(outdir, f), join(fdir, f), outputBounds=bounds, xRes=gt[1], yRes=abs(gt[5]),
+                      dstSRS='EPSG:4326', resampleAlg='near', srcNodata=-999999, dstNodata=-999999)
+
     def tif_to_dic(self):
 
-        fdir_all = data_root + rf'\GLOBMAP\MVC\\'
+        fdir_all = data_root + rf'\GLOBMAP\MVC\\'   ## 2026-12-03: was MVC (0.0727 deg, other pixel keys)
         outdir=data_root + '/GLOBMAP/dic/'
         T.mk_dir(outdir, force=True)
 

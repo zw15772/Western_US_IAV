@@ -205,7 +205,7 @@ class Consistency_check_bestscale(Consistency_check):
         self.scales = ['SPEI03', 'SPEI06', 'SPEI12', 'SPEI24', 'SPEI36', 'SPEI48']
         self.outdir5 = self.outdir + rf'consistency_check_bestscale\\'
         T.mk_dir(self.outdir5, force=True)
-        self.products = [('SNU', 1982, 2024), ('GIMMS', 1982, 2020), ('VOD', 1988, 2021)]
+        self.products = [('SNU', 1982, 2024), ('GLOBMAP', 1982, 2023), ('GIMMS', 1982, 2020), ('VOD', 1988, 2021)]   ## 2026-12-03: + GLOBMAP V3
         self.all_classes = ['decoupled', 'resistant', 'coupled', 'not dry', 'no response']
         self.all_colors = ['#4DAC26', '#E6AB02', '#A6611A', '#D9D9D9', '#737373']
 
@@ -323,7 +323,7 @@ class Consistency_check_bestscale(Consistency_check):
 
     def agreement_own(self, out):
         rows = []
-        for a_, b_ in [('SNU', 'GIMMS'), ('SNU', 'VOD'), ('GIMMS', 'VOD')]:
+        for a_, b_ in [('SNU', 'GLOBMAP'), ('SNU', 'GIMMS'), ('GLOBMAP', 'GIMMS'), ('SNU', 'VOD'), ('GIMMS', 'VOD')]:
             for g in ['All'] + self.groups5:
                 m = pd.notna(out[f'class_{a_}']).values & pd.notna(out[f'class_{b_}']).values
                 if g != 'All':
@@ -354,19 +354,20 @@ class Consistency_check_bestscale(Consistency_check):
         from matplotlib.colors import ListedColormap, BoundaryNorm
         import matplotlib.patches as mpatches
         with plt.rc_context(self.font):
-            fig = plt.figure(figsize=(22, 11))
-            gs = fig.add_gridspec(2, 3, height_ratios=[1, 0.8], wspace=0.15, hspace=0.35)
+            npd = len(self.products)   ## 2026-12-03: one map per product (4 with GLOBMAP)
+            fig = plt.figure(figsize=(7.3 * npd, 11))
+            gs = fig.add_gridspec(2, npd, height_ratios=[1, 0.8], wspace=0.15, hspace=0.35)
             for k, (name, y0, y1) in enumerate(self.products):
                 ax = fig.add_subplot(gs[0, k], projection=ccrs.PlateCarree())
                 code = pd.Series(range(5), index=self.all_classes).reindex(out[f'class_{name}'].values).values
                 ax.imshow(self.pix_map(out.assign(code=code.astype(float)), 'code'),
                           cmap=ListedColormap(self.all_colors), norm=BoundaryNorm(np.arange(-0.5, 5), 5),
                           extent=self.extent, transform=ccrs.PlateCarree(), interpolation='nearest')
-                self.map_axes(ax, f'{name} {y0}-{y1}, own best scale', 'abc'[k])
+                self.map_axes(ax, f'{name} {y0}-{y1}, own best scale', 'abcd'[k])
             fig.legend(handles=[mpatches.Patch(color=c, label=n) for c, n in zip(self.all_colors, self.all_classes)],
                        loc='upper center', bbox_to_anchor=(0.5, 0.5), ncol=5, frameon=False, fontsize=18)
             ## d: class shares of the drought-affected area per product
-            ax = fig.add_subplot(gs[1, 0:2])
+            ax = fig.add_subplot(gs[1, 0:npd - 1])
             t = shares.set_index('product')
             y = np.arange(len(t))[::-1]
             left = np.zeros(len(t))
@@ -387,7 +388,7 @@ class Consistency_check_bestscale(Consistency_check):
             ax.set_title('d  classes per product (own best scale and drought mask)', loc='left', fontweight='bold')
             ax.spines[['top', 'right']].set_visible(False)
             ## e: agreement (All)
-            ax = fig.add_subplot(gs[1, 2])
+            ax = fig.add_subplot(gs[1, npd - 1])
             a = agr[agr['group'] == 'All'].set_index('pair')
             x = np.arange(len(a))
             ax.bar(x - 0.2, a['same_drought_mask_%'].values, width=0.4, color='#999999', label='same drought mask')

@@ -1066,6 +1066,15 @@ class Veg_GAMM(Veg_trend_decomposition):
         self.time_trend = False
         self.water_var = 'SPEI_best'   ## 2026-12-03: current-year GS SPEI at the pixel's own best scale ('SPEI03' = fixed 3 months)
         self.n_basis = 6
+        ## 2026-12-05: two more terms for the unexplained forest browning
+        ##   f4  GS VPD of the year (TerraClimate, mean over the pixel's growing-season months), smooth: atmospheric
+        ##       dryness beyond what the SPEI holds (SPEI already uses PET, so f4 is the VPD effect at a given SPEI)
+        ##   f5  years since bark beetle damage (USFS IDS, IDS_processing.py: first year with >= 10% of the pixel inside
+        ##       bark beetle mortality polygons), smooth, as f3 for fire; only if IDS_beetle.df exists
+        self.use_vpd = False   ## 2026-12-05 (Wen): VPD left out (no effect beyond the SPEI, n.s.); True = with f4
+        self.nofire_max = 0.01   ## 2026-12-05: 'no mapped fire' = < 1% of the pixel inside MTBS perimeters 1984-2024
+        self.beetle_dff = result_root + rf'\Dataframe\IDS\IDS_beetle.df'
+        self.use_beetle = os.path.isfile(self.beetle_dff)
 
     def bspline(self, x, lo, hi, n):
         from scipy.interpolate import BSpline
@@ -1076,7 +1085,7 @@ class Veg_GAMM(Veg_trend_decomposition):
         return np.column_stack([BSpline(t, np.eye(n)[j], k, extrapolate=False)(xx) for j in range(n)])
 
     def fit_group(self, d):
-        d = d.dropna(subset=['LAI_anom', self.water_var, self.history]).copy()
+        d = d.dropna(subset=['LAI_anom', self.water_var, self.history] + (['VPD_gs'] if self.use_vpd else [])).copy()
         ranges = {self.water_var: tuple(np.nanpercentile(d[self.water_var], [1, 99])),
                   self.history: (0.0, max(np.nanpercentile(d[self.history], 99), 1e-3))}
         B1 = self.bspline(d[self.water_var].values, *ranges[self.water_var], self.n_basis)[:, 1:]
@@ -1088,9 +1097,21 @@ class Veg_GAMM(Veg_trend_decomposition):
         tsf = np.where(post, d['t_fire'].values, 0.0)
         fire_on = post.sum() >= 200
         B3 = self.bspline(tsf, 0, 24, self.n_basis) * post[:, None] if fire_on else np.zeros((len(d), 0))
+        ## 2026-12-05: f4 VPD, f5 years since bark beetle damage
+        if self.use_vpd:
+            ranges['VPD_gs'] = tuple(np.nanpercentile(d['VPD_gs'], [1, 99]))
+            vref = float(np.nanmedian(d['VPD_gs']))
+            B4 = self.bspline(d['VPD_gs'].values, *ranges['VPD_gs'], self.n_basis)[:, 1:]
+            r4 = self.bspline(np.array([vref]), *ranges['VPD_gs'], self.n_basis)[:, 1:]
+        else:
+            B4 = np.zeros((len(d), 0)); r4 = np.zeros((1, 0)); vref = np.nan
+        post_b = d['t_beetle'].between(0, 30).values if (self.use_beetle and 't_beetle' in d.columns) else np.zeros(len(d), bool)
+        beetle_on = post_b.sum() >= 200
+        tsb = np.where(post_b, d['t_beetle'].values, 0.0) if beetle_on else np.zeros(len(d))
+        B5 = self.bspline(tsb, 0, 24, self.n_basis) * post_b[:, None] if beetle_on else np.zeros((len(d), 0))
         T_ = (d['year'].values - 2012.0)[:, None]
         nt = 1 if self.time_trend else 0
-        X = np.column_stack(([T_] if nt else []) + [B1, B2, B3])
+        X = np.column_stack(([T_] if nt else []) + [B1, B2, B3, B4, B5])
         y = d['LAI_anom'].values.astype(float)
         g = d['pix'].values
         Xd = X - pd.DataFrame(X).groupby(g).transform('mean').values
@@ -1105,7 +1126,10 @@ class Veg_GAMM(Veg_trend_decomposition):
         inv = np.linalg.pinv(XtWX)
         V = inv @ (U.T @ U) @ inv
         n1, n2 = B1.shape[1], B2.shape[1]
-        sl = {'t': slice(0, nt), 'f1': slice(nt, nt + n1), 'f2': slice(nt + n1, nt + n1 + n2), 'f3': slice(nt + n1 + n2, X.shape[1])}
+        n3, n4 = B3.shape[1], B4.shape[1]
+        k3 = nt + n1 + n2; k4 = k3 + n3; k5 = k4 + n4
+        sl = {'t': slice(0, nt), 'f1': slice(nt, nt + n1), 'f2': slice(nt + n1, k3), 'f3': slice(k3, k4),
+              'f4': slice(k4, k5), 'f5': slice(k5, X.shape[1])}
         curves = []
         if self.history_mode == 'type':   ## f2 as two contrasts against no drought just before t
             b, Vb = beta[sl['f2']], V[sl['f2'], sl['f2']]
@@ -1125,6 +1149,19 @@ class Veg_GAMM(Veg_trend_decomposition):
             b, Vb = beta[sl['f3']], V[sl['f3'], sl['f3']]
             fx = G @ b; se = np.sqrt(np.einsum('ij,jk,ik->i', G, Vb, G))
             curves += [['f3', 'years since fire', x_, f_, f_ - 1.96 * s_, f_ + 1.96 * s_] for x_, f_, s_ in zip(xs, fx, se)]
+        if self.use_vpd:   ## 2026-12-05: relative to the median VPD of the group
+            lo, hi = ranges['VPD_gs']
+            xs = np.linspace(lo, hi, 60)
+            G = self.bspline(xs, lo, hi, self.n_basis)[:, 1:] - r4
+            b, Vb = beta[sl['f4']], V[sl['f4'], sl['f4']]
+            fx = G @ b; se = np.sqrt(np.einsum('ij,jk,ik->i', G, Vb, G))
+            curves += [['f4', 'GS VPD', x_, f_, f_ - 1.96 * s_, f_ + 1.96 * s_] for x_, f_, s_ in zip(xs, fx, se)]
+        if beetle_on:
+            xs = np.linspace(0, 24, 49)
+            G = self.bspline(xs, 0, 24, self.n_basis)
+            b, Vb = beta[sl['f5']], V[sl['f5'], sl['f5']]
+            fx = G @ b; se = np.sqrt(np.einsum('ij,jk,ik->i', G, Vb, G))
+            curves += [['f5', 'years since bark beetle', x_, f_, f_ - 1.96 * s_, f_ + 1.96 * s_] for x_, f_, s_ in zip(xs, fx, se)]
         trend = [beta[0] * 10 if nt else np.nan, np.sqrt(V[0, 0]) * 10 if nt else np.nan, r2, len(d), d['pix'].nunique(),
                  int(post.sum())]
         ## parts per pixel-year (relative to SPEI03 = 0 / no prior drought / no fire)
@@ -1140,28 +1177,36 @@ class Veg_GAMM(Veg_trend_decomposition):
             tmp['C_single'] = 0.0
             tmp['C_multi'] = tmp['C_history']
         tmp['C_fire'] = B3 @ beta[sl['f3']] if fire_on else 0.0
+        tmp['C_vpd'] = (B4 - r4) @ beta[sl['f4']] if self.use_vpd else 0.0   ## 2026-12-05
+        tmp['C_beetle'] = B5 @ beta[sl['f5']] if beetle_on else 0.0
         tmp['C_other'] = beta[0] * T_[:, 0] if nt else 0.0
         tmp['observed'] = y
-        sl_ = pd.DataFrame({k: self.slopes(tmp, k) for k in ['observed', 'C_water', 'C_history', 'C_single', 'C_multi', 'C_fire', 'C_other']})
-        sl_['residual'] = sl_['observed'] - sl_[['C_water', 'C_history', 'C_fire', 'C_other']].sum(axis=1)
-        info = d.groupby('pix')[['area_weight', 'lai_cls', 'lon', 'lat']].first().reindex(sl_.index)
+        sl_ = pd.DataFrame({k: self.slopes(tmp, k) for k in ['observed', 'C_water', 'C_history', 'C_single', 'C_multi', 'C_fire',
+                                                             'C_vpd', 'C_beetle', 'C_other']})
+        sl_['residual'] = sl_['observed'] - sl_[['C_water', 'C_history', 'C_fire', 'C_vpd', 'C_beetle', 'C_other']].sum(axis=1)
+        icols = ['area_weight', 'lai_cls', 'lon', 'lat'] + (['burn_frac_all'] if 'burn_frac_all' in d.columns else [])
+        info = d.groupby('pix')[icols].first().reindex(sl_.index)
         sl_['area_weight'] = info['area_weight'].values
         sl_['lai_cls'] = info['lai_cls'].values
+        ## 2026-12-05: no mapped fire = MTBS perimeters 1984-2024 cover < 1% of the pixel
+        sl_['nofire'] = (info['burn_frac_all'].values < self.nofire_max) if 'burn_frac_all' in info.columns else False
         sl_['block'] = (np.floor(info['lon'].values) * 1000 + np.floor(info['lat'].values)).astype(int)
         ## 2026-12-03: per-pixel trend of every model column (same order as beta), so each part's trend = Zs @ beta;
         ##   used to carry the coefficient uncertainty into the CI of the contributions
-        Z = np.column_stack(([T_] if nt else []) + [B1 - r1, B2, B3])
+        Z = np.column_stack(([T_] if nt else []) + [B1 - r1, B2, B3, B4 - r4, B5])
         zt = d[['pix', 'year']].copy()
         Zs = np.column_stack([self.slopes(zt.assign(z=Z[:, j]), 'z').reindex(sl_.index).values for j in range(Z.shape[1])])
         self._boot = {'Zs': Zs, 'beta': beta, 'V': V, 'sl': sl}
         return curves, trend, sl_
 
-    def block_boot(self, S, cols, n_boot=1000, seed=0):
+    def block_boot(self, S, cols, n_boot=1000, seed=0, m=None):
         ## 2026-12-03: 95% CI and p of the area-weighted mean trend of each part, with both sources of uncertainty:
         ##   (1) where the pixels are: 1 deg blocks resampled with replacement; (2) the model coefficients: beta drawn
         ##   from N(beta, V) (V clustered by 1 deg block); each part = Zs @ beta, residual = observed - sum of parts
         rng = np.random.default_rng(seed)
         Zs, beta, V, sl = self._boot['Zs'], self._boot['beta'], self._boot['V'], self._boot['sl']
+        if m is not None:   ## 2026-12-05: Zs of the subset only (S = sl_[m])
+            Zs = Zs[m]
         ub, inv = np.unique(S['block'].values, return_inverse=True)
         w = S['area_weight'].values.astype(float)
         obs = S['observed'].values.astype(float)
@@ -1175,7 +1220,8 @@ class Veg_GAMM(Veg_trend_decomposition):
         Zm = (cnt @ num_z) / (cnt @ den)[:, None]          ## n_boot x columns
         Om = (cnt @ num_o) / (cnt @ den)
         Bd = rng.multivariate_normal(beta, (V + V.T) / 2, size=n_boot, method='svd')
-        part = {'C_water': sl['f1'], 'C_history': sl['f2'], 'C_fire': sl['f3'], 'C_other': sl['t']}
+        part = {'C_water': sl['f1'], 'C_history': sl['f2'], 'C_fire': sl['f3'], 'C_other': sl['t'],
+                'C_vpd': sl.get('f4', slice(0, 0)), 'C_beetle': sl.get('f5', slice(0, 0))}   ## 2026-12-05: + VPD, beetle
         nf2 = sl['f2'].stop - sl['f2'].start
         if self.history_mode == 'type' and nf2 == 2:
             part['C_single'] = slice(sl['f2'].start, sl['f2'].start + 1)
@@ -1184,7 +1230,7 @@ class Veg_GAMM(Veg_trend_decomposition):
             part['C_single'] = slice(0, 0); part['C_multi'] = sl['f2']
         B = {k: np.einsum('ij,ij->i', Zm[:, v], Bd[:, v]) if v.stop > v.start else np.zeros(n_boot) for k, v in part.items()}
         B['observed'] = Om
-        B['residual'] = Om - (B['C_water'] + B['C_history'] + B['C_fire'] + B['C_other'])
+        B['residual'] = Om - (B['C_water'] + B['C_history'] + B['C_fire'] + B['C_vpd'] + B['C_beetle'] + B['C_other'])
         B['other_single'] = B['residual'] + B['C_single']
         out = []
         for k in cols:
@@ -1213,23 +1259,68 @@ class Veg_GAMM(Veg_trend_decomposition):
         print('SPEI_best NaN:', int(P['SPEI_best'].isna().sum()), 'of', len(P))
         return P
 
+    def add_vpd(self, P):
+        ## 2026-12-05: GS VPD per pixel-year = mean of the TerraClimate monthly VPD over the pixel's growing-season
+        ##   months (gs_start - gs_end, as the GS LAI and SPEI); kPa
+        from decoupling_drivers import Decoupling_drivers
+        Dd = Decoupling_drivers()
+        pixs = pd.Index(list(pd.unique(P['pix'])), tupleize_cols=False)
+        lai = Dd.load()
+        gs = lai.groupby('pix')[['gs_start', 'gs_end']].first()
+        gs = gs.reindex(pd.Index(list(gs.index), tupleize_cols=False)).reindex(pixs)
+        mon = np.arange(12)[None, :]
+        in_win = (mon >= gs['gs_start'].values[:, None] - 1) & (mon <= gs['gs_end'].values[:, None] - 1)
+        v = Dd.gs_mean(Dd.monthly('vpd', list(pixs)), in_win)   ## pixel x year (Dd.years)
+        yrs = np.asarray(Dd.years)
+        rows = pixs.get_indexer(pd.Index(list(P['pix'].values), tupleize_cols=False))
+        cols = np.searchsorted(yrs, P['year'].values)
+        P['VPD_gs'] = v[rows, cols]
+        print('VPD_gs NaN:', int(P['VPD_gs'].isna().sum()), 'of', len(P), '| median', round(float(np.nanmedian(P['VPD_gs'])), 3))
+        return P
+
+    def add_beetle(self, P):
+        ## 2026-12-05: years since the first bark beetle year of the pixel (IDS_processing.py), NaN if never
+        B = T.load_df(self.beetle_dff)
+        by = B['beetle_year'].reindex(pd.Index(list(P['pix'].values), tupleize_cols=False)).values
+        P['beetle_year'] = by
+        P['t_beetle'] = P['year'].values - by
+        print('pixels with bark beetle damage:', P.loc[np.isfinite(by), 'pix'].nunique(), 'of', P['pix'].nunique())
+        return P
+
     def run(self):
         P = T.load_df(self.outdir2 + 'veg_panel_drought.df')
         if self.water_var == 'SPEI_best':
             P = self.add_best_spei(P)
+        fire_all = T.load_df(self.mtbs_dir + 'MTBS_fire.df')['burn_frac_1984_2024']   ## 2026-12-05
+        P['burn_frac_all'] = fire_all.reindex(pd.Index(list(P['pix'].values), tupleize_cols=False)).fillna(0).values
+        if self.use_vpd:
+            P = self.add_vpd(P)
+        if self.use_beetle:
+            P = self.add_beetle(P)
+        else:
+            print('no IDS_beetle.df: model without bark beetles (run IDS_processing.py first)')
         cur, tr, parts = [], [], []
-        pl = ['observed', 'C_water', 'C_history', 'C_single', 'C_multi', 'C_fire', 'C_other', 'residual', 'other_single']
+        pl = ['observed', 'C_water', 'C_history', 'C_single', 'C_multi', 'C_fire', 'C_vpd', 'C_beetle', 'C_other', 'residual',
+              'other_single']
         for g in self.groups_fit:
             c, t, sl_ = self.fit_group(P[P['group'] == g])
             sl_['other_single'] = sl_['residual'] + sl_['C_single']   ## 2026-12-03: slide attribution, single-year in 'other'
-            for sub, m in [('all', np.ones(len(sl_), bool))]:   ## all megadrought pixels of the group only
+            ## 2026-12-05: + 'browning' = the same fitted model, contributions averaged over the pixels whose LAI
+            ##   trend 2000-2024 is significantly negative (lai_cls); the model is not refitted on them
+            ## 2026-12-05: + forest without mapped fire (all / browning): how much can drying explain without fire?
+            brown = (sl_['lai_cls'] == 'browning').values
+            nof = np.asarray(sl_['nofire'], bool) if 'nofire' in sl_.columns else np.zeros(len(sl_), bool)
+            for sub, m in [('all', np.ones(len(sl_), bool)), ('browning', brown), ('nofire', nof),
+                           ('browning_nofire', brown & nof)]:
+                if m.sum() < 20:
+                    continue
                 ww = sl_['area_weight'].values[m]
                 row = [g, sub, int(m.sum())]
                 for k in pl:
                     v = sl_[k].values[m]; ok = np.isfinite(v)
                     row.append(np.sum(v[ok] * ww[ok]) / np.sum(ww[ok]))
                 ## 2026-12-03: 95% CI and p of each part by 1 deg block bootstrap (1000 draws of blocks with replacement)
-                row += self.block_boot(sl_[m], pl)
+                row += self.block_boot(sl_[m], pl, m=m)   ## 2026-12-05: m = rows of the subset in Zs
                 parts.append(row)
             cur += [[g] + r for r in c]
             tr.append([g] + t)
@@ -1302,8 +1393,9 @@ class Veg_GAMM(Veg_trend_decomposition):
             labs = [g.replace(' ', '\n') for g in self.groups_fit]
             x = np.arange(len(keys))
             comp = [('C_water', 'water deficit (f₁)', '#4393C3'), ('C_single', 'single-year drought', '#F4A582'),
-                    ('C_multi', 'multiyear drought', '#B2182B'), ('C_fire', 'fire (f₃)', '#FF7F00'),
-                    ('residual', 'residual', '#BDBDBD')] + ([('C_other', 'linear trend (βt)', '#6A51A3')] if self.time_trend else [])
+                    ('C_multi', 'multiyear drought', '#B2182B'), ('C_fire', 'fire (f₃)', '#FF7F00')] + \
+                   ([('C_vpd', 'VPD (f₄)', '#8E44AD')] if self.use_vpd else []) + \
+                   ([('C_beetle', 'bark beetle (f₅)', '#5D4037')] if self.use_beetle else []) + [('residual', 'residual', '#BDBDBD')] + ([('C_other', 'linear trend (βt)', '#6A51A3')] if self.time_trend else [])
             wd = 0.8 / len(comp)
             for k, (col, lab, c) in enumerate(comp):
                 v = [parts[(parts['group'] == g) & (parts['pixels'] == s_)][col].values[0] for g, s_ in keys]
@@ -1392,7 +1484,9 @@ class Veg_driver_trends(Veg_GAMM):
                 tab[f'{typ}_{k}'] = t_[k].values
         tab.to_csv(self.outdir2 + 'veg_driver_trends.csv', index=False)
         print(tab.round(3).to_string())
-        parts = pd.read_csv(self.outdir2 + 'GAMM_trend_parts.csv')
+        parts_full = pd.read_csv(self.outdir2 + 'GAMM_trend_parts.csv')
+        ## 2026-12-05: Veg_GAMM now also writes 'browning' rows (contributions over the browning pixels only)
+        parts = parts_full[parts_full['pixels'] == 'all'] if 'pixels' in parts_full.columns else parts_full
         gl = self.groups_sel
         cols = [self.group_colors[g] for g in gl]
         y = np.arange(len(gl))[::-1]
@@ -1500,13 +1594,19 @@ class Veg_driver_trends(Veg_GAMM):
             plt.close(fig_a)
             ## b: attribution
             ## 2026-12-03: single-year drought (contribution ~0, no trend in its frequency) is merged into 'Other'
-            comp = [('observed', 'Observed', '0.35'), ('C_water', 'SPEI trend', '#4393C3'),
-                    ('C_multi', 'Multi', '#B2182B'), ('C_fire', 'Fire', '#FF7F00'), ('other_single', 'Other', '#BDBDBD')]
+            comp = [('observed', 'Observed', '0.35'), ('C_water', 'Long-term drying', '#4393C3'),
+                    ('C_multi', 'Multiyear drought', '#B2182B'), ('C_fire', 'Fire', '#FF7F00')]   ## 2026-12-05 (Wen): labels
+            ## 2026-12-05: + VPD and bark beetle bars when the GAMM has them (columns of GAMM_trend_parts.csv)
+            if 'C_vpd' in parts.columns and np.nanmax(np.abs(parts['C_vpd'].values)) > 0:
+                comp.append(('C_vpd', 'VPD', '#8E44AD'))
+            if 'C_beetle' in parts.columns and np.nanmax(np.abs(parts['C_beetle'].values)) > 0:
+                comp.append(('C_beetle', 'Beetle', '#5D4037'))
+            comp.append(('other_single', 'Unexplained', '#BDBDBD'))   ## 2026-12-05: was 'Other' (residual + single-year drought)
             vals = np.array([[parts.loc[parts['group'] == g, c].values[0] for c, _, _ in comp] for g in gl])
             los = np.array([[parts.loc[parts['group'] == g, c + '_lo'].values[0] for c, _, _ in comp] for g in gl])
             his = np.array([[parts.loc[parts['group'] == g, c + '_hi'].values[0] for c, _, _ in comp] for g in gl])
             lo_b = np.nanmin(los); hi_b = np.nanmax(his); pad = 0.18 * (hi_b - lo_b)
-            xs = np.array([0, 1.6, 2.6, 3.6, 4.6])   ## gap after observed
+            xs = np.r_[0, 1.6 + np.arange(len(comp) - 1)]   ## gap after observed (2026-12-05: any number of parts)
             for j, g in enumerate(gl):
                 ax = axb[j]
                 ax.set_ylim(min(lo_b, 0) - pad, max(hi_b, 0) + pad)
@@ -1530,7 +1630,99 @@ class Veg_driver_trends(Veg_GAMM):
             plt.savefig(self.outdir2 + 'Slide_forest_attribution.png', dpi=250, bbox_inches='tight')
             plt.savefig(self.outdir2 + 'Slide_forest_attribution.pdf', bbox_inches='tight')
             plt.close()
-        print('saved Slide_forest_trends, Slide_forest_attribution')
+            ## 2026-12-03 (slide 11): Forest (wider) + perennial and annual grass only, same bars, shared y axis;
+            ##   share of the observed trend explained (1 - Other / Observed) written in each panel
+            ##   output: Slide_forest_attribution_3.png / .pdf (the 5-group figure stays for the SI)
+            g3 = [g for g in ['Forest', 'Grass perennial', 'Grass annual'] if g in gl]
+            show3 = {'Forest': 'Forest', 'Grass perennial': 'Perennial grass', 'Grass annual': 'Annual grass'}
+            fig3, ax3 = plt.subplots(1, len(g3), figsize=(16, 6.6),
+                                     gridspec_kw={'width_ratios': [1.55] + [1] * (len(g3) - 1), 'wspace': 0.12})
+            ax3 = np.atleast_1d(ax3)
+            sel = [gl.index(g) for g in g3]
+            lo3 = np.nanmin(los[sel]); hi3 = np.nanmax(his[sel]); pad3 = 0.2 * (hi3 - lo3)
+            for j, g in enumerate(g3):
+                i = gl.index(g)
+                ax = ax3[j]
+                ax.set_ylim(min(lo3, 0) - pad3, max(hi3, 0) + pad3)
+                ax.bar(xs, vals[i], color=[c for _, _, c in comp], width=0.75,
+                       yerr=[np.clip(vals[i] - los[i], 0, None), np.clip(his[i] - vals[i], 0, None)],
+                       error_kw={'ecolor': '0.25', 'lw': 1.8, 'capsize': 5})
+                ax.axvline(0.8, color='0.4', ls='--', lw=1.3)
+                for k, (c, _, _) in enumerate(comp):
+                    p = parts.loc[parts['group'] == g, c + '_p'].values[0]
+                    label(ax, xs[k], vals[i, k], los[i, k], his[i, k], stars(p))
+                obs_ = vals[i, 0]; oth_ = vals[i, -1]
+                expl = (1 - oth_ / obs_) * 100 if obs_ != 0 else np.nan
+                txt = f'{expl:.0f}% explained' if expl >= 50 else f'{100 - expl:.0f}% unexplained'
+                ax.text(0.97, 0.04 if obs_ < 0 else 0.96, txt, transform=ax.transAxes, ha='right',
+                        va='bottom' if obs_ < 0 else 'top', fontsize=19, fontweight='bold',
+                        color=self.group_colors[g])
+                ax.set_xticks(xs); ax.set_xticklabels([l for _, l, _ in comp], fontsize=18, rotation=35, ha='right')
+                ax.set_title(show3[g], fontsize=22 if g == 'Forest' else 20, fontweight='bold', color=self.group_colors[g])
+                if j == 0:
+                    ax.set_ylabel('LAI trend 2000–2024\n(% per decade)')
+                else:
+                    ax.set_yticklabels([])
+                ax.axhline(0, color='0.5', lw=1.3)
+                ax.spines[['top', 'right']].set_visible(False)
+            plt.savefig(self.outdir2 + 'Slide_forest_attribution_3.png', dpi=250, bbox_inches='tight')
+            plt.savefig(self.outdir2 + 'Slide_forest_attribution_3.pdf', bbox_inches='tight')
+            plt.close()
+            ## 2026-12-05 (slide 11): forest only: all megadrought forest | browning forest pixels (LAI trend
+            ##   2000-2024 significantly negative); same fitted model, contributions averaged over each set
+            ##   output: Slide_forest_attribution_forest.png / .pdf
+            if 'pixels' in parts_full.columns and ((parts_full['group'] == 'Forest') & (parts_full['pixels'] == 'browning')).any():
+                pf = parts_full[parts_full['group'] == 'Forest'].set_index('pixels')
+                ## 2026-12-05 (Wen): slide = all forests vs forests with no mapped fire (how much can long-term
+                ##   drying explain without fire?); the browning rows stay in GAMM_trend_parts.csv
+                sets = [('all', 'All forests'), ('nofire', 'Forests with no mapped fire')]
+                sets = [(k, t) for k, t in sets if k in pf.index]
+                vf = np.array([[pf.loc[s_, c] for c, _, _ in comp] for s_, _ in sets])
+                lf = np.array([[pf.loc[s_, c + '_lo'] for c, _, _ in comp] for s_, _ in sets])
+                hf = np.array([[pf.loc[s_, c + '_hi'] for c, _, _ in comp] for s_, _ in sets])
+                lo4 = np.nanmin(lf); hi4 = np.nanmax(hf); pad4 = 0.2 * (hi4 - lo4)
+                fig4, ax4 = plt.subplots(1, len(sets), figsize=(len(sets) * (7 + 0.8 * (len(comp) - 5)), 6.6),
+                                         gridspec_kw={"wspace": 0.12})   ## 2026-12-05: one panel per pixel set, wider with more parts
+                ax4 = np.atleast_1d(ax4)
+                for j, (s_, title) in enumerate(sets):
+                    ax = ax4[j]
+                    ax.set_ylim(min(lo4, 0) - pad4, max(hi4, 0) + pad4)
+                    ax.bar(xs, vf[j], color=[c for _, _, c in comp], width=0.75,
+                           yerr=[np.clip(vf[j] - lf[j], 0, None), np.clip(hf[j] - vf[j], 0, None)],
+                           error_kw={'ecolor': '0.25', 'lw': 1.8, 'capsize': 5})
+                    ax.axvline(0.8, color='0.4', ls='--', lw=1.3)
+                    for k, (c, _, _) in enumerate(comp):
+                        if c == 'C_fire' and s_ in ('nofire', 'browning_nofire'):   ## 2026-12-05: no fire in these pixels
+                            ax.text(xs[k], 0, '—', ha='center', va='bottom', fontsize=18, color='0.4')
+                            continue
+                        label(ax, xs[k], vf[j, k], lf[j, k], hf[j, k], stars(pf.loc[s_, c + '_p']))
+                    obs_ = vf[j, 0]; oth_ = vf[j, -1]
+                    expl = (1 - oth_ / obs_) * 100 if obs_ != 0 else np.nan
+                    txt_e = f'{expl:.0f}% explained' if pf.loc[s_, 'observed_p'] < 0.05 else 'no significant trend'   ## 2026-12-05
+                    ax.text(0.97, 0.04 if obs_ < 0 else 0.96, txt_e, transform=ax.transAxes,
+                            ha='right', va='bottom' if obs_ < 0 else 'top', fontsize=19, fontweight='bold',
+                            color=self.group_colors['Forest'])
+                    ax.set_xticks(xs); ax.set_xticklabels([l for _, l, _ in comp], fontsize=18, rotation=35, ha='right')
+                    ax.set_title(f"{title} (n = {int(pf.loc[s_, 'n_pix'])})", fontsize=20, fontweight='bold',
+                                 color=self.group_colors['Forest'])
+                    if j == 0:
+                        ax.set_ylabel('LAI trend 2000–2024\n(% per decade)')
+                    else:
+                        ax.set_yticklabels([])
+                    ax.axhline(0, color='0.5', lw=1.3)
+                    ax.spines[['top', 'right']].set_visible(False)
+                plt.savefig(self.outdir2 + 'Slide_forest_attribution_forest.png', dpi=250, bbox_inches='tight')
+                plt.savefig(self.outdir2 + 'Slide_forest_attribution_forest.pdf', bbox_inches='tight')
+                plt.close()
+                print(pf[[c for c, _, _ in comp] + [c + '_p' for c, _, _ in comp]].round(3).to_string())
+                for s_, title in sets:   ## 2026-12-05: share of the observed trend from each part (drying without fire?)
+                    o_ = pf.loc[s_, 'observed']
+                    print(f'{title}: observed {o_:.2f} %/decade | ' + ' | '.join(
+                        f'{lab} {pf.loc[s_, c] / o_ * 100:.0f}%' for c, lab, _ in comp[1:]))
+                print('saved Slide_forest_attribution_forest')
+            else:
+                print('no browning rows in GAMM_trend_parts.csv: run Veg_GAMM first')
+        print('saved Slide_forest_trends, Slide_forest_attribution, Slide_forest_attribution_3')
 
     def slope_rows(self, Y, x):
         ## OLS slope of every row of Y against x (rows with NaN: slope on finite values)
@@ -1552,8 +1744,8 @@ def main():
     # Veg_panel_drought().run()   ## 2026-12-03: same panel for all five vegetation groups + LAI AR1 (done)
     # Veg_trend_decomposition().run()   ## 2026-12-03: LAI trend 2000-2024 split into current year / multiyear drought / fire / residual (done)
     # Veg_trend_event().run()   ## 2026-12-03: drought as trend (own best-scale SPEI) and as events (duration / severity / frequency) (done)
-    Veg_GAMM().run()   ## 2026-12-03 (rerun: + other_single): a_i + f1(best-scale SPEI) + single-year + multiyear drought before t + f3(years since fire), no time term
-    Veg_driver_trends().run()   ## 2026-12-03 (slide): drying, deepening droughts, fire by vegetation group + model contributions
+    # Veg_GAMM().run()   ## (done, no VPD) 2026-12-05: + f4 VPD (+ f5 bark beetle once IDS_beetle.df exists)   ## (done) 2026-12-05: rerun, + contributions over the browning pixels only ('browning' rows)   ## (done) 2026-12-03 (rerun: + other_single): a_i + f1(best-scale SPEI) + single-year + multiyear drought before t + f3(years since fire), no time term
+    Veg_driver_trends().run()   ## 2026-12-05: + Slide_forest_attribution_forest (all forest | browning forest)   ## 2026-12-03 (slide): drying, deepening droughts, fire by vegetation group + model contributions
 
 
 if __name__ == '__main__':

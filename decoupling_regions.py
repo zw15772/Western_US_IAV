@@ -418,7 +418,7 @@ class Decoupling_regions_best(Decoupling_regions):
         self.class_labels = ['Decoupled', 'Resistant',   ## 2026-12-03: class terms, explained on the slides
                              'Coupled', 'not (significantly) drier after 2000',
                              'no response (r ≤ 0 at every scale)']
-        self.class_colors = ['#4DAC26', '#E6AB02', '#A6611A', '#D9D9D9', '#737373']
+        self.class_colors = ['#4DAC26', '#B8E186', '#A6611A', '#D9D9D9', '#737373']   ## 2026-12-05: resistant light green (was #E6AB02)
         self.groups5 = ['Forest', 'Shrub', 'Grass annual', 'Grass perennial', 'Savanna']
         self.veg_colors = ['#1B7837', '#8C510A', '#FDD835', '#9CCC65', '#E08E45']
         self.groups = ['All'] + self.groups5
@@ -730,6 +730,24 @@ class Decoupling_regions_best(Decoupling_regions):
             plt.savefig(self.outdir + 'Slide_decoupling_regions_best.png', dpi=300, bbox_inches='tight')
             plt.close()
         print('saved Slide_decoupling_regions_best')
+        ## 2026-12-05: slide 7 map on its own: title above, plain-language legend in two rows below
+        ##   (gain / no significant change / loss / outside the megadrought area)
+        with plt.rc_context(font_s):
+            fig = plt.figure(figsize=(8.4, 8.6))
+            ax = fig.add_axes([0.08, 0.22, 0.90, 0.66], projection=ccrs.PlateCarree())
+            code = pd.Series(range(len(show)), index=show).loc[df['class'].values].values
+            draw_map(ax, code.astype(float), self.class_colors[:4], '')
+            fig.text(0.08, 0.975, 'Mean leaf area during the megadrought vs. before', ha='left', va='top',
+                     fontsize=24, fontweight='bold')
+            fig.text(0.08, 0.925, '2000–2024 compared with 1982–1999', ha='left', va='top', fontsize=21, color='0.35')
+            ax.legend(handles=[mpatches.Patch(color=c, label=n) for c, n in
+                               zip(self.class_colors[:4], ['Leaf area gain', 'No significant change', 'Leaf area loss',
+                                                           'Outside the megadrought area'])],
+                      loc='upper left', bbox_to_anchor=(0.0, -0.07), ncol=2, frameon=False, fontsize=21,
+                      handlelength=1.1, columnspacing=1.2, handletextpad=0.4)
+            plt.savefig(self.outdir + 'Slide7_class_map_best.png', dpi=300, bbox_inches='tight')
+            plt.close()
+        print('saved Slide7_class_map_best')
 
 
 class Decoupling_LAI_trend_best(Decoupling_LAI_trend):

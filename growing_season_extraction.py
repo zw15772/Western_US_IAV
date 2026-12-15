@@ -781,10 +781,51 @@ class GS_LAI_GIMMS(GS_LAI_long_term):
         super().__init__('GIMMS', data_root + rf'GIMMS4g\dic\\', 1982, 2020)
 
 
+class GS_LAI_GLOBMAP(GS_LAI_long_term):
+    ## GLOBMAP LAI V3, monthly (MVC of the half-month / 8-day values, resampled to 0.05 deg), 1982-2023
+    ##   -> GS_GLOBMAP{WIN}.df (2026-12-03)
+    def __init__(self):
+        super().__init__('GLOBMAP', data_root + rf'GLOBMAP\dic\\', 1982, 2023)
+
+
 class GS_LAI_SNU(GS_LAI_long_term):
     ## SNU LAI, monthly, 1982-2024 -> GS_SNU.df (2026-11-21)
     def __init__(self):
         super().__init__('SNU', data_root + rf'SNU_LAI\dic\\', 1982, 2024)
+
+
+class GS_SIF_LHSIF(GS_LAI_long_term):
+    ## 2026-12-14: LHSIF far-red SIF (Zou et al. 2026, ESSD), monthly, 1995-2024, on the GIMMS4g 0.05 deg grid
+    ##   (LHSIF_processing.py) -> GS_LHSIF{WIN}.df; same pixels and growing-season window as GS_SNU{WIN}.df
+    ## SIF can be slightly negative over sparse drylands, so negative values are kept (no fill-value filter here:
+    ##   fill values were set to NaN when the dic was made); columns renamed GS_LAI -> GS_SIF after the run
+    def __init__(self):
+        super().__init__('LHSIF', data_root + rf'LHSIF\dic\\', 1995, 2024)
+
+    def run(self):
+        super().run()
+        df = T.load_df(self.dff_out)
+        df = df.rename(columns={'GS_LAI': 'GS_SIF', 'GS_LAI_rel': 'GS_SIF_rel', 'GS_mean_LAI': 'GS_mean_SIF'})
+        T.save_df(df, self.dff_out)
+        T.df_to_excel(df.head(2000), self.df_dir + f'GS_{self.name}_head')
+
+    def load_monthly(self, pix_list):
+        ## as GS_LAI_long_term.load_monthly, without out[out < 0] = np.nan
+        spatial_dic = T.load_npy_dir(self.fdir)
+        n = (self.last_year - self.first_year + 1) * 12
+        out = np.full((len(pix_list), n), np.nan)
+        n_bad = 0
+        for i, pix in enumerate(pix_list):
+            if pix not in spatial_dic:
+                continue
+            v = np.array(spatial_dic[pix], dtype=float)
+            if len(v) != n:
+                n_bad += 1
+                continue
+            out[i] = v
+        del spatial_dic
+        print(self.fdir, '| months', n, '| pixels with another length:', n_bad)
+        return out
 
 
 def main():
@@ -801,7 +842,9 @@ def main():
     # Growing_season_SNU().run()          ## growing_season_SNU.df (done)
     # GS_LAI_SNU().run()                  ## GS_SNU{WIN}.df (done)
     # GS_LAI_GIMMS().run()                ## GS_GIMMS{WIN}.df (done)
-    Growing_season_definition().run()   ## 2026-11-23: maps of start / end / peak / length with the active window
+    # Growing_season_definition().run()   ## 2026-11-23: maps of start / end / peak / length with the active window
+    # GS_LAI_GLOBMAP().run()            ## 2026-12-03: GS_GLOBMAP{WIN}.df, 1982-2023
+    GS_SIF_LHSIF().run()                ## 2026-12-14: GS_LHSIF{WIN}.df, 1995-2024
 
 
 if __name__ == '__main__':
