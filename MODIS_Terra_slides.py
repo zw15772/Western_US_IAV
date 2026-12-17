@@ -1,0 +1,1116 @@
+# coding='utf-8'
+from slides import *
+import warnings
+
+
+class MODIS_Terra_slides(Slide_figure):
+    ## PPT figures of the MODIS Terra 2000-2024 analysis (2026-12-15), slide size, large fonts
+    ##   time_series                SPEI 1958-2024 and MODIS LAI 2000-2024 time series
+    ##   bivariate_megadrought_LAI  megadrought tier x LAI trend map + LAI trend by vegetation group and tier
+    ## megadrought: mean SPEI24 2000-2024 < -0.5 (moderate -1 ~ -0.5, severe -1.5 ~ -1, extreme < -1.5)
+    ## growing-season window: each pixel's MODIS main-season months (half rule), same months every year (also pre-2000)
+    ## input : Result2\01_drought\MODIS_Terra_megadrought\megadrought_SPEI24.df, Result2\02_vegetation\MODIS_Terra_GS\
+    ## output: Result2\01_drought\MODIS_Terra_megadrought\Slide_MODIS_*.png / .pdf (+ csv)
+    def __init__(self):
+        super().__init__()
+        self.outdir = this_root + rf'Result2\01_drought\MODIS_Terra_megadrought\\'
+        self.gs_dir = this_root + rf'Result2\02_vegetation\MODIS_Terra_GS\\'
+        self.md_dff = self.outdir + 'megadrought_SPEI24.df'
+        self.groups5 = ['Forest', 'Shrub', 'Grass annual', 'Grass perennial', 'Savanna']
+        ## time series
+        self.spei_years = np.arange(1958, 2025)
+        self.lai_years = np.arange(2000, 2025)
+        self.scales = [3, 12, 24, 48]
+        self.scale_colors = {3: '#FDB863', 12: '#E08214', 24: '#7F3B08', 48: '#542788'}
+        self.group_colors = {'Forest': '#1B5E20', 'Shrub': '#C0892A', 'Grass annual': '#9CCC65',
+                             'Grass perennial': '#558B2F', 'Savanna': '#8D6E63'}
+        ## bivariate map
+        self.md_tiers = ['Moderate', 'Severe', 'Extreme']
+        self.lai_classes = ['Sig. browning', 'Non-sig.', 'Sig. greening']
+        self.lai_show = ['Browning', 'n.s.', 'Greening']
+        self.biv_colors = [['#F4A582', '#D6604D', '#8B1A1A'],
+                           ['#F6EBD3', '#E3C998', '#C49A55'],
+                           ['#92C5DE', '#4393C3', '#1F4E79']]
+        self.cls_colors = {'Sig. browning': '#B2182B', 'Non-sig.': '#E3C998', 'Sig. greening': '#2166AC'}
+        ## 2026-12-16: long LAI records for time_series_long (monthly dic, first year, last year)
+        self.lai_long_dic = {'SNU': (data_root + rf'SNU_LAI\dic\\', 1982, 2024),
+                             'GIMMS': (data_root + rf'GIMMS4g\dic\\', 1982, 2020),
+                             'GLOBMAP': (data_root + rf'GLOBMAP\dic\\', 1982, 2023)}
+        self.lai_datasets = ['SNU', 'GIMMS', 'GLOBMAP', 'MODIS']
+        self.lai_colors = {'SNU': '#2E7D32', 'GIMMS': '#86B47F', 'GLOBMAP': '#4DB6AC', 'MODIS': '#1F4E79',
+                           'SIF': '#D95F02', 'VOD': '#7570B3'}   ## 2026-12-17: + SIF, VOD
+        self.lai_lw = {'SNU': 3.0, 'GIMMS': 1.4, 'GLOBMAP': 1.4, 'MODIS': 3.0, 'SIF': 2.6, 'VOD': 2.6}
+        ## 2026-12-17: SIF and VOD for time_series_long
+        self.sif_dic_dir = data_root + rf'LHSIF\dic\\'
+        self.sif_years = (1996, 2024)
+        self.vod_tif_dir = data_root + rf'VODCA_v2\VODCA_CXKu\CXKu_monthly_tif\VOD\\'   ## grid + month order of the dic
+        self.vod_dic_dir = data_root + rf'VODCA_v2\VODCA_CXKu\dic\\'
+        self.vod_years = (1988, 2021)
+        pass
+
+    def run(self):
+        # self.time_series()   ## (done) 2026-12-15: + panel b, SPEI trend 2000-2024 per scale
+        # self.bivariate_megadrought_LAI()   ## (done) 2026-12-15
+        # self.bivariate_bestscale_SPEI_LAI()   ## (done) 2026-12-16: 'Weak change', a map + b LAI response per SPEI trend class, SPEI class bars -> SI
+        # self.bivariate_severity_SPEItrend()   ## (done) 2026-12-16: megadrought severity x best-scale SPEI trend
+        # self.severity_SPEItrend_LAI_response()   ## (done) 2026-12-16: greening / browning fraction per severity x SPEI trend
+        self.lai_spei_overview()   ## 2026-12-17: Figure 2 (+ paper PDF Fig2_LAI_SPEI_overview.pdf); a severity, b SPEI trend, c LAI trend maps + d/e greening / browning matrices
+        self.time_series_long()   ## 2026-12-17: Figure 1, megadrought pixels only, + SIF / VOD row
+        pass
+
+    def time_series(self):
+        ## a growing-season SPEI 1958-2024 (SPEI03 / 12 / 48 thin, SPEI24 bold, SPEI24 means 1958-1999 and 2000-2024,
+        ##   Welch t test); b MODIS LAI 2000-2024, % of each pixel mean, all pixels, Sen + MK (2026-12-15: no
+        ##   vegetation groups; b under a, only 2000-2024, its x axis lined up with the years of a)
+        ## 2026-12-15: three panels: a SPEI time series; b SPEI trend 2000-2024 per scale (Sen per decade, Hamed-Rao
+        ##   p, bottom left under the pre-2000 years of a); c MODIS LAI (bottom right, lined up with 2000-2024 of a)
+        d = T.load_df(self.md_dff)
+        sp = self.spei_series(d)
+        lai = self.lai_series(d)
+        rows = []
+        for c in sp.columns:
+            a, b = sp.loc[1958:1999, c], sp.loc[2000:2024, c]
+            p = stats.ttest_ind(a, b, equal_var=False, nan_policy='omit').pvalue   ## SPEI48 starts 1961
+            rows.append([c, 'mean 1958-1999', a.mean(), np.nan])
+            rows.append([c, 'mean 2000-2024', b.mean(), p])
+        for c in lai.columns:
+            s, p = self.sen_mk(lai[c])
+            rows.append([f'LAI {c}', 'Sen slope 2000-2024 (% / yr)', s, p])
+        tab = pd.DataFrame(rows, columns=['series', 'stat', 'value', 'p_value'])
+        tab.to_csv(self.outdir + 'Slide_MODIS_time_series_trends.csv', index=False)
+        print(tab.round(4).to_string())
+        with plt.rc_context(self.font):
+            fig, axs = plt.subplots(2, 1, figsize=self.figsize,
+                                    gridspec_kw={'height_ratios': [1, 1], 'hspace': 0.5})
+            ## a: SPEI
+            ax = axs[0]
+            ax.axhline(0, color='grey', lw=0.8)
+            for sc in self.scales:
+                c = f'SPEI{sc:02d}'
+                ax.plot(sp.index, sp[c], color=self.scale_colors[sc], lw=3.2 if sc == 24 else 1.4,
+                        label=f'SPEI{sc}', zorder=3 if sc == 24 else 2)
+            m1, m2 = sp.loc[1958:1999, 'SPEI24'].mean(), sp.loc[2000:2024, 'SPEI24'].mean()
+            p = tab[(tab['series'] == 'SPEI24') & (tab['stat'] == 'mean 2000-2024')]['p_value'].values[0]
+            ## 2026-12-15: no dashed period-mean lines (means in Slide_MODIS_time_series_trends.csv)
+            ax.axvline(1999.5, color='grey', ls=':', lw=1.5)
+            ## 2026-12-15: no text line above a (period means and p in Slide_MODIS_time_series_trends.csv)
+            ax.set_ylabel('SPEI')
+            ax.legend(loc='upper left', ncol=4, frameon=False, fontsize=self.map_fs)
+            ax.spines[['top', 'right']].set_visible(False)
+            self.letter(ax, 'a', n_lines=0)
+            ## b: LAI
+            ax = axs[1]
+            ax.axhline(0, color='grey', lw=0.8)
+            ax.plot(lai.index, lai['All'], color='#2E7D32', lw=3.2, zorder=3)
+            s, p = self.sen_mk(lai['All'])
+            x = lai.index.values.astype(float)
+            ic = np.nanmedian(lai['All'].values - s * x)
+            ax.plot(x, s * x + ic, color='#2E7D32', lw=2, ls='--')
+            ax.text(0.0, 1.03, f'MODIS LAI: {s:+.2f} %/yr ({self.p_text(p)})',
+                    transform=ax.transAxes, fontsize=self.trend_fs, va='bottom')
+            ax.set_ylabel('LAI relative\nchange (%)', fontsize=self.map_fs + 2)   ## (LAI - 2000-2024 mean) / 2000-2024 mean x 100, per pixel
+            ax.set_xlim(1999, 2025)
+            ax.set_xticks([2000, 2010, 2020])
+            ## line b up with the same years of a
+            x0, x1 = 1957, 2025
+            axs[0].set_xlim(x0, x1)
+            pa, pb = axs[0].get_position(), ax.get_position()
+            left = pa.x0 + (1999 - x0) / (x1 - x0) * pa.width
+            ax.set_position([left, pb.y0, (2025 - 1999) / (x1 - x0) * pa.width, pb.height])
+            ax.spines[['top', 'right']].set_visible(False)
+            self.letter(ax, 'c', n_lines=0)
+            ## b: SPEI trend 2000-2024 per scale, bottom left
+            tr, p_use = self.spei_trend_table(sp)
+            ax_b = fig.add_axes([pa.x0, pb.y0, left - 0.16 - pa.x0, pb.height])
+            self.draw_trend_bars(ax_b, tr, p_use)
+            self.letter(ax_b, 'b', n_lines=0)
+            plt.savefig(self.outdir + 'Slide_MODIS_time_series.png', dpi=300, bbox_inches='tight')
+            plt.savefig(self.outdir + 'Slide_MODIS_time_series.pdf', bbox_inches='tight')
+            plt.close()
+        print('saved Slide_MODIS_time_series')
+
+
+    def bivariate_megadrought_LAI(self):
+        ## a bivariate map: megadrought tier (mean SPEI24 2000-2024) x LAI trend class (Sen + MK p < 0.05), 3 x 3
+        ##   legend under the map with the area % of the megadrought region, not megadrought hatched;
+        ## b area % of sig. browning / non-sig. / sig. greening per vegetation group and tier
+
+        import cartopy.crs as ccrs
+        from matplotlib.colors import ListedColormap, BoundaryNorm
+        import matplotlib.patches as mpatches
+        d = T.load_df(self.md_dff)
+        md = d[d['megadrought']]
+        code = np.full(len(md), np.nan)
+        flat_colors, area = [], []
+        w_md = md['area_weight'].sum()
+        for i, c in enumerate(self.lai_classes):
+            for j, t in enumerate(self.md_tiers):
+                m = ((md['LAI_class'] == c) & (md['tier'] == t)).values
+                code[m] = len(flat_colors)
+                flat_colors.append(self.biv_colors[i][j])
+                area.append(md['area_weight'].values[m].sum() / w_md * 100)
+        not_md = np.where(~d['megadrought'].values, 1., np.nan)
+        with plt.rc_context(self.font):
+            fig = plt.figure(figsize=self.figsize)
+            gsp = fig.add_gridspec(1, 2, width_ratios=[1.3, 1.0], wspace=0.3)
+            ## a: bivariate map
+            ax = fig.add_subplot(gsp[0], projection=ccrs.PlateCarree())
+            arr_nm = self.pix_map(d.assign(nm=not_md), 'nm')
+            ax.imshow(arr_nm, cmap=ListedColormap(['#F2F2F2']), extent=self.extent, transform=ccrs.PlateCarree(),
+                      interpolation='nearest')
+            lon = np.linspace(self.extent[0] + 0.025, self.extent[1] - 0.025, 449)
+            lat = np.linspace(self.extent[3] - 0.025, self.extent[2] + 0.025, 468)
+            ax.contourf(lon, lat, np.nan_to_num(arr_nm), levels=[0.5, 1.5], colors='none', hatches=['//////'],
+                        transform=ccrs.PlateCarree())
+            ax.imshow(self.pix_map(md.assign(code=code), 'code'), cmap=ListedColormap(flat_colors),
+                      norm=BoundaryNorm(np.arange(-0.5, 9), 9), extent=self.extent, transform=ccrs.PlateCarree(),
+                      interpolation='nearest')
+            self.map_axes(ax, '', 'a')   ## 2026-12-15: no panel titles (slide title says it)
+            ## legend: 3 x 3 squares with the area % of the megadrought region, under the map
+            lg = ax.inset_axes([0.3, -0.58, 0.24, 0.38])
+            for i in range(3):
+                for j in range(3):
+                    lg.add_patch(plt.Rectangle((j, i), 1, 1, color=self.biv_colors[i][j], ec='white', lw=1))
+                    lg.text(j + 0.5, i + 0.5, f'{area[i * 3 + j]:.0f}', ha='center', va='center',
+                            fontsize=self.map_fs - 3, color='white' if j == 2 and i != 1 else 'black')
+            lg.set_xlim(0, 3)
+            lg.set_ylim(0, 3)
+            lg.set_aspect('equal')
+            lg.set_xticks([0.5, 1.5, 2.5])
+            lg.set_xticklabels(['Mod.', 'Sev.', 'Ext.'], fontsize=self.map_fs - 4)
+            lg.set_yticks([0.5, 1.5, 2.5])
+            lg.set_yticklabels(self.lai_show, fontsize=self.map_fs - 4)
+            lg.set_xlabel('drier →', fontsize=self.map_fs - 4, labelpad=1)
+            lg.tick_params(length=0, pad=2)
+            for s in lg.spines.values():
+                s.set_visible(False)
+            lg.set_title('% of megadrought area', fontsize=self.map_fs - 3, pad=3)
+            lg.patch.set_alpha(0)
+            lg.add_patch(plt.Rectangle((3.6, 1.1), 0.8, 0.8, facecolor='#F2F2F2', hatch='//////', ec='k', lw=0.5,
+                                       clip_on=False))
+            lg.text(4.6, 1.5, 'not megadrought\n(SPEI24 ≥ −0.5)', va='center', fontsize=self.map_fs - 3)
+            ## b: per vegetation group and tier
+            ax = fig.add_subplot(gsp[1])
+            s_list, labels, y, ticks_g, yy0 = [], [], [], [], 0.
+            for g in self.groups5:
+                ys = []
+                for t in self.md_tiers:
+                    s_list.append(md[(md['group5'] == g) & (md['tier'] == t)])
+                    labels.append(t[:3] + '.')
+                    y.append(-yy0)
+                    ys.append(-yy0)
+                    yy0 += 1
+                ticks_g.append((g, ys[0] + 0.8))
+                yy0 += 1.1
+            y = np.array(y)
+            left = np.zeros(len(y))
+            for c in self.lai_classes:
+                v = np.array([self.area_pct(s, c) for s in s_list])
+                ax.barh(y, v, left=left, color=self.cls_colors[c], height=0.8, edgecolor='white', linewidth=0.5,
+                        label=c)
+                for yy, l0, vv in zip(y, left, v):
+                    if vv >= 12:
+                        ax.text(l0 + vv / 2, yy, f'{vv:.0f}', ha='center', va='center', fontsize=self.map_fs - 3,
+                                color='white' if c != 'Non-sig.' else 'black')
+                left += np.nan_to_num(v)
+            for g, yg in ticks_g:
+                ax.text(0, yg, g, ha='left', va='center', fontsize=self.map_fs, fontweight='bold')
+            ax.set_yticks(y)
+            ax.set_yticklabels(labels, fontsize=self.map_fs - 3)
+            ax.set_ylim(y.min() - 0.6, ticks_g[0][1] + 0.6)
+            ax.set_xlim(0, 100)
+            ax.set_xlabel('Area (%)', fontsize=self.map_fs + 1)
+            ax.tick_params(axis='x', labelsize=self.map_fs)
+            ax.spines[['top', 'right']].set_visible(False)
+            ax.text(-0.17, 1.02, 'b', transform=ax.transAxes, fontsize=24, fontweight='bold', va='bottom')
+            ax.legend(handles=[mpatches.Patch(color=self.cls_colors[c], label=c) for c in self.lai_classes],
+                      loc='upper center', bbox_to_anchor=(0.45, -0.13), ncol=3, frameon=False,
+                      fontsize=self.map_fs - 2, handlelength=1.2, columnspacing=0.8)
+            plt.savefig(self.outdir + 'Slide_MODIS_bivariate_megadrought_LAI.png', dpi=300, bbox_inches='tight')
+            plt.savefig(self.outdir + 'Slide_MODIS_bivariate_megadrought_LAI.pdf', bbox_inches='tight')
+            plt.close()
+        print('saved Slide_MODIS_bivariate_megadrought_LAI')
+
+
+    def bivariate_bestscale_SPEI_LAI(self):
+        ## 2026-12-16: a bivariate map of the 2000-2024 trend of each pixel's best-scale GS SPEI (Sen per decade,
+        ##   classes with fixed thresholds: drying < -0.1, stable -0.1 ~ 0.1, wetting > 0.1; not significance, since
+        ##   ~92% of the area has no significant best-scale trend) x LAI trend class (Sen + MK p < 0.05), 3 x 3 legend
+        ##   under the map with the area % of the megadrought region; hatched: not megadrought or no positive r
+        ## b area % of drying / weak change / wetting best-scale SPEI per vegetation group, with the area-weighted
+        ##   mean trend: only forests (long best scales) were mostly drying (2026-12-16: moved to the SI figure)
+        ## 2026-12-16: 'Stable' renamed 'Weak change' (|trend| <= 0.1 / decade); + b (first c) LAI response within each SPEI
+        ##   trend class per vegetation group (as Fig. 2b): P(LAI class | SPEI class) = area of (LAI class and SPEI
+        ##   class) / area of the SPEI class, within the group -> bestscale_LAI_given_SPEI_by_group.csv
+        ## input : Result2\03_response\MODIS_Terra_best_scale\best_scale_MODIS_Terra_16scales.df (best scale),
+        ##         GS_MODIS_Terra.df (GS SPEI), megadrought_SPEI24.df
+        ## output: Slide_MODIS_bivariate_bestscale_SPEI_LAI.png / .pdf, bestscale_SPEI_trend.df,
+        ##         bestscale_SPEI_trend_by_group.csv
+        import cartopy.crs as ccrs
+        from matplotlib.colors import ListedColormap, BoundaryNorm
+        import matplotlib.patches as mpatches
+        thr = 0.1
+        spei_classes = ['Wetting', 'Weak change', 'Drying']
+        spei_colors = {'Wetting': '#35978F', 'Weak change': '#E3C998', 'Drying': '#8C510A'}
+        ## 2026-12-16: own palette, different from the megadrought slide (Fig. 2): hue = LAI class (purple browning,
+        ##   grey n.s., green greening), lightness = best-scale SPEI trend (wet light -> dry dark); c uses the middle tones
+        biv = [['#DADAEB', '#9E9AC8', '#54278F'],
+               ['#F2F0EA', '#D9D4C7', '#A8A08C'],
+               ['#C7E9C0', '#74C476', '#238B45']]
+        cls_c = {'Sig. browning': '#7B6FB5', 'Non-sig.': '#D9D4C7', 'Sig. greening': '#41AB5D'}
+        d = T.load_df(self.md_dff)
+        outf = self.outdir + 'bestscale_SPEI_trend.df'
+        if os.path.isfile(outf):
+            bt = T.load_df(outf)
+        else:
+            bs = T.load_df(this_root + rf'Result2\03_response\MODIS_Terra_best_scale\best_scale_MODIS_Terra_16scales.df')
+            df = T.load_df(self.gs_dir + 'GS_MODIS_Terra.df')
+            years = np.arange(2000, 2025)
+            rows = []
+            spei_dic = {}
+            for sc in sorted(set(bs['best_scale']) - {'no positive r'}):
+                spei_dic[sc] = df.pivot_table(index='pix', columns='year', values=f'GS_{sc}').reindex(columns=years)
+            for pix, sc in tqdm(zip(bs.index, bs['best_scale']), total=len(bs), desc='best-scale SPEI trend'):
+                if sc == 'no positive r' or pix not in spei_dic[sc].index:
+                    rows.append([np.nan, np.nan])
+                    continue
+                y = spei_dic[sc].loc[[pix]].values[0]
+                ok = np.isfinite(y)
+                if ok.sum() < 15:
+                    rows.append([np.nan, np.nan])
+                    continue
+                rows.append([stats.theilslopes(y[ok], years[ok])[0] * 10, stats.kendalltau(years[ok], y[ok]).pvalue])
+            bt = pd.DataFrame(rows, index=bs.index, columns=['spei_trend', 'spei_p'])
+            bt['best_scale'] = bs['best_scale']
+            T.save_df(bt, outf)
+        d = d.join(bt, how='left')
+        d['SPEI_class'] = ''
+        d.loc[d['spei_trend'] < -thr, 'SPEI_class'] = 'Drying'
+        d.loc[(d['spei_trend'] >= -thr) & (d['spei_trend'] <= thr), 'SPEI_class'] = 'Weak change'
+        d.loc[d['spei_trend'] > thr, 'SPEI_class'] = 'Wetting'
+        use = d['megadrought'] & (d['SPEI_class'] != '')
+        md = d[use]
+        code = np.full(len(md), np.nan)
+        flat_colors, area = [], []
+        w_md = md['area_weight'].sum()
+        for i, c in enumerate(self.lai_classes):
+            for j, t in enumerate(spei_classes):
+                m = ((md['LAI_class'] == c) & (md['SPEI_class'] == t)).values
+                code[m] = len(flat_colors)
+                flat_colors.append(biv[i][j])
+                area.append(md['area_weight'].values[m].sum() / w_md * 100)
+        rows = []
+        for g in ['All'] + self.groups5:
+            s = md if g == 'All' else md[md['group5'] == g]
+            w = s['area_weight'].values
+            r = {'group': g, 'n_pix': len(s), 'mean_trend_per_decade': np.sum(s['spei_trend'].values * w) / np.sum(w)}
+            for c in spei_classes:
+                r[c + '_%'] = np.sum(w[(s['SPEI_class'] == c).values]) / np.sum(w) * 100
+            rows.append(r)
+        tab = pd.DataFrame(rows)
+        tab.to_csv(self.outdir + 'bestscale_SPEI_trend_by_group.csv', index=False)
+        print(tab.round(2).to_string())
+        ## c: LAI class shares within each SPEI trend class (denominator = area of the SPEI class in the group)
+        rows = []
+        for g in ['All'] + self.groups5:
+            for t in ['Drying', 'Weak change', 'Wetting']:
+                s_ = md[(md['SPEI_class'] == t) & ((md['group5'] == g) if g != 'All' else True)]
+                r = {'group': g, 'SPEI_class': t, 'n_pix': len(s_)}
+                for c in self.lai_classes:
+                    r[c + '_%'] = self.area_pct(s_, c)
+                rows.append(r)
+        cond = pd.DataFrame(rows)
+        cond.to_csv(self.outdir + 'bestscale_LAI_given_SPEI_by_group.csv', index=False)
+        print(cond.round(1).to_string())
+        hatch = np.where(~use.values, 1., np.nan)
+        with plt.rc_context(self.font):
+            fig = plt.figure(figsize=self.figsize)
+            gsp = fig.add_gridspec(1, 2, width_ratios=[1.3, 0.9], wspace=0.45)
+            ## a: bivariate map
+            ax = fig.add_subplot(gsp[0], projection=ccrs.PlateCarree())
+            arr_h = self.pix_map(d.assign(h=hatch), 'h')
+            ax.imshow(arr_h, cmap=ListedColormap(['#F2F2F2']), extent=self.extent, transform=ccrs.PlateCarree(),
+                      interpolation='nearest')
+            lon = np.linspace(self.extent[0] + 0.025, self.extent[1] - 0.025, 449)
+            lat = np.linspace(self.extent[3] - 0.025, self.extent[2] + 0.025, 468)
+            ax.contourf(lon, lat, np.nan_to_num(arr_h), levels=[0.5, 1.5], colors='none', hatches=['//////'],
+                        transform=ccrs.PlateCarree())
+            ax.imshow(self.pix_map(md.assign(code=code), 'code'), cmap=ListedColormap(flat_colors),
+                      norm=BoundaryNorm(np.arange(-0.5, 9), 9), extent=self.extent, transform=ccrs.PlateCarree(),
+                      interpolation='nearest')
+            self.map_axes(ax, '', 'a')
+            lg = ax.inset_axes([0.3, -0.58, 0.24, 0.38])
+            for i in range(3):
+                for j in range(3):
+                    lg.add_patch(plt.Rectangle((j, i), 1, 1, color=biv[i][j], ec='white', lw=1))
+                    lg.text(j + 0.5, i + 0.5, f'{area[i * 3 + j]:.0f}', ha='center', va='center',
+                            fontsize=self.map_fs - 3, color='white' if j == 2 and i != 1 else 'black')
+            lg.set_xlim(0, 3)
+            lg.set_ylim(0, 3)
+            lg.set_aspect('equal')
+            lg.set_xticks([0.5, 1.5, 2.5])
+            lg.set_xticklabels(['Wet', 'Weak', 'Dry'], fontsize=self.map_fs - 5)
+            lg.set_yticks([0.5, 1.5, 2.5])
+            lg.set_yticklabels(self.lai_show, fontsize=self.map_fs - 4)
+            lg.set_xlabel('best-scale SPEI trend', fontsize=self.map_fs - 4, labelpad=1)
+            lg.tick_params(length=0, pad=2)
+            for sp_ in lg.spines.values():
+                sp_.set_visible(False)
+            lg.set_title('% of megadrought area', fontsize=self.map_fs - 3, pad=3)
+            lg.patch.set_alpha(0)
+            lg.add_patch(plt.Rectangle((3.6, 1.1), 0.8, 0.8, facecolor='#F2F2F2', hatch='//////', ec='k', lw=0.5,
+                                       clip_on=False))
+            lg.text(4.6, 1.5, 'not megadrought\nor r \u2264 0', va='center', fontsize=self.map_fs - 3)
+            ## b (2026-12-16: was c): LAI response within each SPEI trend class, per vegetation group (as Fig. 2b)
+            ax = fig.add_subplot(gsp[1])
+            y, labels, ticks_g, yy0, vals = [], [], [], 0., []
+            for g in self.groups5:
+                ys = []
+                for t, lab in [('Wetting', 'Wet.'), ('Weak change', 'Weak'), ('Drying', 'Dry.')]:
+                    r = cond[(cond['group'] == g) & (cond['SPEI_class'] == t)].iloc[0]
+                    vals.append([r[c + '_%'] for c in self.lai_classes])
+                    labels.append(lab)
+                    y.append(-yy0)
+                    ys.append(-yy0)
+                    yy0 += 1
+                ticks_g.append((g, ys[0] + 1.0))
+                yy0 += 1.5
+            y = np.array(y)
+            vals = np.array(vals)
+            left = np.zeros(len(y))
+            for k, c in enumerate(self.lai_classes):
+                v = vals[:, k]
+                ax.barh(y, v, left=left, color=cls_c[c], height=0.8, edgecolor='white', linewidth=0.5)
+                for yy, l0, vv in zip(y, left, v):
+                    if vv >= 12:
+                        ax.text(l0 + vv / 2, yy, f'{vv:.0f}', ha='center', va='center', fontsize=self.map_fs - 4,
+                                color='white' if c != 'Non-sig.' else 'black')
+                left += np.nan_to_num(v)
+            for g, yg in ticks_g:
+                ax.text(0, yg, g, ha='left', va='center', fontsize=self.map_fs - 1, fontweight='bold')
+            ax.set_yticks(y)
+            ax.set_yticklabels(labels, fontsize=self.map_fs - 4)
+            ax.set_ylim(y.min() - 0.6, ticks_g[0][1] + 0.5)
+            ax.set_xlim(0, 100)
+            ax.set_xlabel('Area within SPEI class (%)', fontsize=self.map_fs)
+            ax.tick_params(axis='x', labelsize=self.map_fs - 1)
+            ax.spines[['top', 'right']].set_visible(False)
+            ax.legend(handles=[mpatches.Patch(color=cls_c[c], label=n) for c, n in
+                               zip(self.lai_classes, ['Browning', 'n.s.', 'Greening'])],
+                      loc='upper center', bbox_to_anchor=(0.45, -0.14), ncol=3, frameon=False,
+                      fontsize=self.map_fs - 2, handlelength=1.2, columnspacing=0.8)
+            ax.text(-0.3, 1.02, 'b', transform=ax.transAxes, fontsize=24, fontweight='bold', va='bottom')
+            plt.savefig(self.outdir + 'Slide_MODIS_bivariate_bestscale_SPEI_LAI.png', dpi=300, bbox_inches='tight')
+            plt.savefig(self.outdir + 'Slide_MODIS_bivariate_bestscale_SPEI_LAI.pdf', bbox_inches='tight')
+            plt.close()
+        print('saved Slide_MODIS_bivariate_bestscale_SPEI_LAI')
+        ## 2026-12-16: SI figure: area % of drying / weak change / wetting best-scale SPEI per vegetation group
+        ##   (the former panel b) -> Fig_SI_bestscale_SPEI_trend_by_group.png / .pdf
+        with plt.rc_context(self.font):
+            fig = plt.figure(figsize=(self.figsize[0] * 0.6, self.figsize[1]))
+            gsp = [None, fig.add_gridspec(1, 1)[0]]
+            ## b: best-scale SPEI trend classes per vegetation group
+            ax = fig.add_subplot(gsp[1])
+            t = tab.set_index('group').reindex(self.groups5)
+            y = np.arange(len(t))[::-1]
+            left = np.zeros(len(t))
+            for c in ['Drying', 'Weak change', 'Wetting']:
+                v = t[c + '_%'].values
+                ax.barh(y, v, left=left, color=spei_colors[c], height=0.7, edgecolor='white', linewidth=0.5, label=c)
+                for yy, l0, vv in zip(y, left, v):
+                    if vv >= 10:
+                        ax.text(l0 + vv / 2, yy, f'{vv:.0f}', ha='center', va='center', fontsize=self.map_fs - 2,
+                                color='white' if c != 'Weak change' else 'black')
+                left += v
+            for yy, m_ in zip(y, t['mean_trend_per_decade'].values):
+                ax.text(102, yy, f'{m_:+.2f}', va='center', fontsize=self.map_fs - 1)
+            ax.text(102, y[0] + 0.5, 'Mean\n/decade', va='bottom', fontsize=self.map_fs - 3)
+            ax.set_yticks(y)
+            ax.set_yticklabels(self.groups5, fontsize=self.map_fs)
+            ax.set_xlim(0, 100)
+            ax.set_xlabel('Area (%)', fontsize=self.map_fs + 1)
+            ax.spines[['top', 'right']].set_visible(False)
+            ax.legend(loc='upper center', bbox_to_anchor=(0.45, -0.14), ncol=3, frameon=False,
+                      fontsize=self.map_fs - 2, handlelength=1.2, columnspacing=0.8)
+            plt.savefig(self.outdir + 'Fig_SI_bestscale_SPEI_trend_by_group.png', dpi=300, bbox_inches='tight')
+            plt.savefig(self.outdir + 'Fig_SI_bestscale_SPEI_trend_by_group.pdf', bbox_inches='tight')
+            plt.close()
+        print('saved Fig_SI_bestscale_SPEI_trend_by_group')
+
+    def bivariate_severity_SPEItrend(self):
+        ## 2026-12-16: megadrought severity (tier of mean SPEI24 2000-2024: moderate / severe / extreme) x best-scale
+        ##   SPEI trend 2000-2024 (wetting > 0.1, weak change, drying < -0.1 per decade), megadrought pixels with a
+        ##   best-scale trend; hatched: not megadrought or no positive r
+        ## a bivariate map, 3 x 3 legend with the % of the megadrought area
+        ## b one 3 x 3 matrix per vegetation group (and all): % of the group's megadrought area in each combination
+        ## input : megadrought_SPEI24.df, bestscale_SPEI_trend.df (from bivariate_bestscale_SPEI_LAI)
+        ## output: Slide_MODIS_bivariate_severity_SPEItrend.png / .pdf, severity_SPEItrend_by_group.csv
+        import cartopy.crs as ccrs
+        from matplotlib.colors import ListedColormap, BoundaryNorm
+        thr = 0.1
+        tiers = self.md_tiers   ## Moderate, Severe, Extreme
+        trends = ['Wetting', 'Weak change', 'Drying']
+        ## hue = trend (teal wet -> brown dry), darkness = severity
+        biv = [['#C2E3DF', '#EFE6D2', '#E3C48F'],
+               ['#7FBFB6', '#D8C29A', '#C98F45'],
+               ['#3B8E85', '#A88A5E', '#7F4A12']]
+        d = T.load_df(self.md_dff).join(T.load_df(self.outdir + 'bestscale_SPEI_trend.df'), how='left')
+        d['SPEI_class'] = ''
+        d.loc[d['spei_trend'] < -thr, 'SPEI_class'] = 'Drying'
+        d.loc[(d['spei_trend'] >= -thr) & (d['spei_trend'] <= thr), 'SPEI_class'] = 'Weak change'
+        d.loc[d['spei_trend'] > thr, 'SPEI_class'] = 'Wetting'
+        use = d['megadrought'] & (d['SPEI_class'] != '')
+        md = d[use]
+        code = np.full(len(md), np.nan)
+        flat_colors = []
+        for i, t in enumerate(tiers):
+            for j, c in enumerate(trends):
+                m = ((md['tier'] == t) & (md['SPEI_class'] == c)).values
+                code[m] = len(flat_colors)
+                flat_colors.append(biv[i][j])
+        rows = []
+        mats = {}
+        for g in ['All'] + self.groups5:
+            s_ = md if g == 'All' else md[md['group5'] == g]
+            w_all = s_['area_weight'].sum()
+            M = np.zeros((3, 3))
+            for i, t in enumerate(tiers):
+                for j, c in enumerate(trends):
+                    a = s_['area_weight'].values[((s_['tier'] == t) & (s_['SPEI_class'] == c)).values].sum()
+                    M[i, j] = a / w_all * 100
+                    rows.append({'group': g, 'tier': t, 'SPEI_class': c, 'area_%_of_group': M[i, j]})
+            mats[g] = M
+        tab = pd.DataFrame(rows)
+        tab.to_csv(self.outdir + 'severity_SPEItrend_by_group.csv', index=False)
+        print(tab.pivot_table(index=['group', 'tier'], columns='SPEI_class', values='area_%_of_group',
+                              sort=False).round(1).to_string())
+        hatch = np.where(~use.values, 1., np.nan)
+        with plt.rc_context(self.font):
+            fig = plt.figure(figsize=self.figsize)
+            gsp = fig.add_gridspec(1, 2, width_ratios=[1.3, 1.0], wspace=0.25)
+            ## a map
+            ax = fig.add_subplot(gsp[0], projection=ccrs.PlateCarree())
+            arr_h = self.pix_map(d.assign(h=hatch), 'h')
+            ax.imshow(arr_h, cmap=ListedColormap(['#F2F2F2']), extent=self.extent, transform=ccrs.PlateCarree(),
+                      interpolation='nearest')
+            lon = np.linspace(self.extent[0] + 0.025, self.extent[1] - 0.025, 449)
+            lat = np.linspace(self.extent[3] - 0.025, self.extent[2] + 0.025, 468)
+            ax.contourf(lon, lat, np.nan_to_num(arr_h), levels=[0.5, 1.5], colors='none', hatches=['//////'],
+                        transform=ccrs.PlateCarree())
+            ax.imshow(self.pix_map(md.assign(code=code), 'code'), cmap=ListedColormap(flat_colors),
+                      norm=BoundaryNorm(np.arange(-0.5, 9), 9), extent=self.extent, transform=ccrs.PlateCarree(),
+                      interpolation='nearest')
+            self.map_axes(ax, '', 'a')
+            lg = ax.inset_axes([0.3, -0.58, 0.24, 0.38])
+            self.matrix_cells(lg, mats['All'], biv, self.map_fs - 3)
+            lg.set_xticks([0.5, 1.5, 2.5])
+            lg.set_xticklabels(['Wet', 'Weak', 'Dry'], fontsize=self.map_fs - 5)
+            lg.set_yticks([0.5, 1.5, 2.5])
+            lg.set_yticklabels(['Mod.', 'Sev.', 'Ext.'], fontsize=self.map_fs - 4)
+            lg.set_xlabel('best-scale SPEI trend', fontsize=self.map_fs - 4, labelpad=1)
+            lg.set_title('% of megadrought area', fontsize=self.map_fs - 3, pad=3)
+            lg.add_patch(plt.Rectangle((3.6, 1.1), 0.8, 0.8, facecolor='#F2F2F2', hatch='//////', ec='k', lw=0.5,
+                                       clip_on=False))
+            lg.text(4.6, 1.5, 'not megadrought\nor r \u2264 0', va='center', fontsize=self.map_fs - 3)
+            ## b one matrix per vegetation group
+            sub = gsp[1].subgridspec(3, 3, wspace=0.35, hspace=0.3, height_ratios=[1, 1, 0.55])   ## third row empty: rows closer
+            for k, g in enumerate(self.groups5 + ['All']):
+                ax = fig.add_subplot(sub[k // 3, k % 3])
+                self.matrix_cells(ax, mats[g], biv, self.map_fs - 4)
+                ax.set_title('All megadrought' if g == 'All' else g, fontsize=self.map_fs - 2, pad=4)
+                ax.set_xticks([0.5, 1.5, 2.5])
+                ax.set_xticklabels(['Wet', 'Weak', 'Dry'] if k // 3 == 1 else [], fontsize=self.map_fs - 5)
+                ax.set_yticks([0.5, 1.5, 2.5])
+                ax.set_yticklabels(['Mod.', 'Sev.', 'Ext.'] if k % 3 == 0 else [], fontsize=self.map_fs - 5)
+                if k == 0:
+                    ax.text(-0.75, 1.25, 'b', transform=ax.transAxes, fontsize=24, fontweight='bold', va='bottom')
+            plt.savefig(self.outdir + 'Slide_MODIS_bivariate_severity_SPEItrend.png', dpi=300, bbox_inches='tight')
+            plt.savefig(self.outdir + 'Slide_MODIS_bivariate_severity_SPEItrend.pdf', bbox_inches='tight')
+            plt.close()
+        print('saved Slide_MODIS_bivariate_severity_SPEItrend')
+
+    def severity_SPEItrend_LAI_response(self):
+        ## 2026-12-16: same 3 x 3 structure as bivariate_severity_SPEItrend (rows: megadrought severity, columns:
+        ##   best-scale SPEI trend), but each cell = LAI response inside that combination:
+        ##   greening fraction P(G | S_i, T_j) = A(greening & S_i & T_j) / A(S_i & T_j) x 100 (area-weighted), and the
+        ##   browning fraction the same way; one matrix per vegetation group (+ all); cells with < min_n pixels grey;
+        ##   the Extreme x Drying cell outlined
+        ## output: Slide_MODIS_severity_SPEItrend_LAI_response.png / .pdf, severity_SPEItrend_LAI_response.csv
+        from matplotlib.colors import BoundaryNorm
+        thr = 0.1
+        min_n = 30
+        tiers = self.md_tiers[::-1]   ## Extreme, Severe, Moderate (top to bottom)
+        trends = ['Wetting', 'Weak change', 'Drying']
+        d = T.load_df(self.md_dff).join(T.load_df(self.outdir + 'bestscale_SPEI_trend.df'), how='left')
+        d['SPEI_class'] = ''
+        d.loc[d['spei_trend'] < -thr, 'SPEI_class'] = 'Drying'
+        d.loc[(d['spei_trend'] >= -thr) & (d['spei_trend'] <= thr), 'SPEI_class'] = 'Weak change'
+        d.loc[d['spei_trend'] > thr, 'SPEI_class'] = 'Wetting'
+        md = d[d['megadrought'] & (d['SPEI_class'] != '')]
+        groups = self.groups5 + ['All']
+        resp = [('Sig. greening', 'Greening fraction (%)', 'Greens'), ('Sig. browning', 'Browning fraction (%)', 'Purples')]
+        rows, mats = [], {}
+        for g in groups:
+            s_ = md if g == 'All' else md[md['group5'] == g]
+            for lab, _, _ in resp:
+                M = np.full((3, 3), np.nan)
+                N = np.zeros((3, 3), dtype=int)
+                for i, t in enumerate(tiers):
+                    for j, c in enumerate(trends):
+                        x = s_[(s_['tier'] == t) & (s_['SPEI_class'] == c)]
+                        N[i, j] = len(x)
+                        if len(x) > 0:
+                            M[i, j] = self.area_pct(x, lab)
+                        rows.append({'group': g, 'response': lab, 'tier': t, 'SPEI_class': c, 'n_pix': len(x),
+                                     'fraction_%': M[i, j]})
+                mats[(g, lab)] = (M, N)
+        tab = pd.DataFrame(rows)
+        tab.to_csv(self.outdir + 'severity_SPEItrend_LAI_response.csv', index=False)
+        print(tab.pivot_table(index=['response', 'group', 'tier'], columns='SPEI_class', values='fraction_%',
+                              sort=False).round(1).to_string())
+        levels = [0, 5, 10, 15, 20, 30, 40, 60]
+        with plt.rc_context(self.font):
+            fig, axs = plt.subplots(2, len(groups), figsize=(self.figsize[0], self.figsize[1] * 0.95),
+                                    gridspec_kw={'wspace': 0.12, 'hspace': 0.45})
+            for r, (lab, cb_lab, cmap_name) in enumerate(resp):
+                cmap = plt.get_cmap(cmap_name, len(levels) + 1)
+                norm = BoundaryNorm(levels, cmap.N, extend='max')
+                for k, g in enumerate(groups):
+                    ax = axs[r, k]
+                    M, N = mats[(g, lab)]
+                    for i in range(3):
+                        for j in range(3):
+                            yy = 2 - i
+                            if N[i, j] < min_n or not np.isfinite(M[i, j]):
+                                ax.add_patch(plt.Rectangle((j, yy), 1, 1, color='#EDEDED', ec='white', lw=1))
+                                ax.text(j + 0.5, yy + 0.5, '\u2013', ha='center', va='center', fontsize=self.map_fs - 4,
+                                        color='#999999')
+                                continue
+                            col = cmap(norm(M[i, j]))
+                            ax.add_patch(plt.Rectangle((j, yy), 1, 1, color=col, ec='white', lw=1))
+                            ax.text(j + 0.5, yy + 0.5, f'{M[i, j]:.0f}', ha='center', va='center',
+                                    fontsize=self.map_fs - 4, color='white' if M[i, j] >= 20 else 'black')
+                    ax.add_patch(plt.Rectangle((2, 2), 1, 1, fill=False, ec='k', lw=2.2))   ## Extreme x Drying
+                    ax.set_xlim(0, 3)
+                    ax.set_ylim(0, 3)
+                    ax.set_aspect('equal')
+                    ax.tick_params(length=0, pad=2)
+                    for sp_ in ax.spines.values():
+                        sp_.set_visible(False)
+                    ax.set_xticks([0.5, 1.5, 2.5])
+                    ax.set_xticklabels(['Wet', 'Weak', 'Dry'] if r == 1 else [], fontsize=self.map_fs - 5)
+                    ax.set_yticks([0.5, 1.5, 2.5])
+                    ax.set_yticklabels(['Mod.', 'Sev.', 'Ext.'] if k == 0 else [], fontsize=self.map_fs - 5)
+                    if r == 0:
+                        ax.set_title('All megadrought' if g == 'All' else g, fontsize=self.map_fs - 3, pad=4)
+                axs[r, 0].text(-0.75, 1.3, 'ab'[r], transform=axs[r, 0].transAxes, fontsize=24, fontweight='bold',
+                               va='bottom')
+                axs[r, 0].text(-0.75, 1.3, '      ' + cb_lab, transform=axs[r, 0].transAxes,
+                               fontsize=self.map_fs - 2, va='bottom')
+            fig.text(0.5, 0.02, 'best-scale SPEI trend 2000-2024 (columns), megadrought severity (rows); '
+                                'boxed: Extreme \u00d7 Drying; \u2013: < 30 pixels', ha='center',
+                     fontsize=self.map_fs - 5, color='#555555')
+            plt.savefig(self.outdir + 'Slide_MODIS_severity_SPEItrend_LAI_response.png', dpi=300, bbox_inches='tight')
+            plt.savefig(self.outdir + 'Slide_MODIS_severity_SPEItrend_LAI_response.pdf', bbox_inches='tight')
+            plt.close()
+        print('saved Slide_MODIS_severity_SPEItrend_LAI_response')
+
+    def lai_spei_overview(self):
+        ## 2026-12-16: overview figure, MODIS 2000-2024
+        ##   2026-12-17: order a severity, b SPEI trend, c LAI trend (conditions, then response); one colour scale
+        ##     with colour bars for d, e; note with the filter and the Extreme x Drying sample per group
+        ##   c LAI trend class by magnitude, as the SPEI trend (2026-12-16: no significance test): relative Sen's slope
+        ##     > +0.5 %/yr greening, < -0.5 %/yr browning, otherwise weak change (colours as the earlier SNU slide)
+        ##   a megadrought severity (mean SPEI24 2000-2024: moderate / severe / extreme; >= -0.5 hatched)
+        ##   b best-scale SPEI trend class (wetting > 0.1 / weak change / drying < -0.1 per decade)
+        ##   a-c: megadrought pixels with a best-scale trend (others hatched), legends with the area %
+        ##   d greening fraction and e browning fraction inside each severity x SPEI trend combination,
+        ##     P(G | S_i, T_j) = A(G & S_i & T_j) / A(S_i & T_j) x 100, one 3 x 3 matrix per vegetation type and all;
+        ##     cells with < 30 pixels grey; Extreme x Drying outlined
+        ## output: Slide_MODIS_LAI_SPEI_overview.png / .pdf, LAI_SPEI_overview_matrices.csv
+        import cartopy.crs as ccrs
+        from matplotlib.colors import ListedColormap, BoundaryNorm
+        import matplotlib.patches as mpatches
+        import matplotlib as mpl
+        thr, min_n = 0.1, 30
+        lai_thr = 0.5   ## %/yr, about +-12 % over 25 years
+        tiers = ['Moderate', 'Severe', 'Extreme']
+        trends = ['Wetting', 'Weak change', 'Drying']
+        lai_cls = ['Browning', 'Weak change', 'Greening']
+        lai_col = {'Browning': '#B35806', 'Weak change': '#F0ECD7', 'Greening': '#A6DBA0'}   ## 2026-12-17: weak change #F0ECD7
+        lai_show = {'Browning': 'Browning', 'Weak change': 'Weak change', 'Greening': 'Greening'}   ## 2026-12-17: same case as b, c
+        tier_col = {'Moderate': '#FDDBC7', 'Severe': '#EF8A62', 'Extreme': '#B2182B'}
+        trend_col = {'Wetting': '#80CDC1', 'Weak change': '#F0ECD7', 'Drying': '#BF812D'}   ## 2026-12-17: weak change as in a; lighter wet / dry
+        names = {'All': 'All', 'Forest': 'Forest', 'Savanna': 'Savanna', 'Shrub': 'Shrubland',
+                 'Grass annual': 'Annual grassland', 'Grass perennial': 'Perennial grassland'}
+        groups = ['Forest', 'Savanna', 'Shrub', 'Grass annual', 'Grass perennial', 'All']
+        d = T.load_df(self.md_dff).join(T.load_df(self.outdir + 'bestscale_SPEI_trend.df'), how='left')
+        d['SPEI_class'] = ''
+        d.loc[d['spei_trend'] < -thr, 'SPEI_class'] = 'Drying'
+        d.loc[(d['spei_trend'] >= -thr) & (d['spei_trend'] <= thr), 'SPEI_class'] = 'Weak change'
+        d.loc[d['spei_trend'] > thr, 'SPEI_class'] = 'Wetting'
+        d['LAI_mag'] = np.where(d['LAI_GS_trend_rel'] > lai_thr, 'Greening',
+                                np.where(d['LAI_GS_trend_rel'] < -lai_thr, 'Browning', 'Weak change'))
+        use = d['megadrought'] & (d['SPEI_class'] != '') & d['LAI_GS_trend_rel'].notna()
+        md = d[use]
+        hatch = np.where(~use.values, 1., np.nan)
+        ## matrices (rows top to bottom: Extreme, Severe, Moderate)
+        rows, mats = [], {}
+        for g in groups:
+            s_ = md if g == 'All' else md[md['group5'] == g]
+            for lab in ['Greening', 'Browning']:
+                M = np.full((3, 3), np.nan)
+                N = np.zeros((3, 3), dtype=int)
+                for i, t in enumerate(tiers[::-1]):
+                    for j, c in enumerate(trends):
+                        x = s_[(s_['tier'] == t) & (s_['SPEI_class'] == c)]
+                        N[i, j] = len(x)
+                        if len(x) > 0:
+                            M[i, j] = self.area_pct_col(x, 'LAI_mag', lab)
+                        rows.append({'group': g, 'response': lab, 'tier': t, 'SPEI_class': c, 'n_pix': len(x),
+                                     'fraction_%': M[i, j]})
+                mats[(g, lab)] = (M, N)
+        pd.DataFrame(rows).to_csv(self.outdir + 'LAI_SPEI_overview_matrices.csv', index=False)
+        lon = np.linspace(self.extent[0] + 0.025, self.extent[1] - 0.025, 449)
+        lat = np.linspace(self.extent[3] - 0.025, self.extent[2] + 0.025, 468)
+        arr_h = np.nan_to_num(self.pix_map(d.assign(h=hatch), 'h'))
+        with plt.rc_context(self.font):
+            fig = plt.figure(figsize=(self.figsize[0] * 1.25, self.figsize[1] * 1.75))
+            outer = fig.add_gridspec(2, 1, height_ratios=[1.15, 1.25], hspace=0.42)
+            top = outer[0].subgridspec(1, 3, wspace=0.06)
+            ## a-c maps
+            ## 2026-12-17: order = conditions first, then response: a severity, b SPEI trend, c LAI trend
+            map_list = [('a', 'tier', tiers, tier_col, {t: t for t in tiers}),
+                        ('b', 'SPEI_class', trends, trend_col, {t: t for t in trends}),
+                        ('c', 'LAI_mag', lai_cls, lai_col, lai_show)]
+            for k, (letter, colname, cats, cdic, sdic) in enumerate(map_list):
+                ax = fig.add_subplot(top[k], projection=ccrs.PlateCarree())
+                ax.contourf(lon, lat, arr_h, levels=[0.5, 1.5], colors='none', hatches=['////'],
+                            transform=ccrs.PlateCarree())
+                code = md[colname].map({c: n for n, c in enumerate(cats)}).values.astype(float)
+                ax.imshow(self.pix_map(md.assign(code=code), 'code'), cmap=ListedColormap([cdic[c] for c in cats]),
+                          norm=BoundaryNorm(np.arange(-0.5, len(cats)), len(cats)), extent=self.extent,
+                          transform=ccrs.PlateCarree(), interpolation='nearest')
+                self.map_axes(ax, '', letter)
+                if k > 0:   ## latitude labels only on a
+                    from cartopy.mpl.gridliner import Gridliner
+                    for gl in list(getattr(ax, '_gridliners', [])) + [x for x in ax.get_children()
+                                                                       if isinstance(x, Gridliner)]:
+                        gl.left_labels = False
+                hs = [mpatches.Patch(color=cdic[c], label=f'{sdic[c]} {self.area_pct_col(md, colname, c):.0f}%')
+                      for c in cats[::-1]]
+                ax.legend(handles=hs, loc='upper center', bbox_to_anchor=(0.5, -0.12), ncol=2, frameon=False,
+                          fontsize=self.map_fs - 3, handlelength=1.2, labelspacing=0.3, columnspacing=0.8)
+            ## d, e matrices
+            ## 2026-12-17: one colour scale (same levels) for every panel of d and e, colour bar per row
+            bottom = outer[1].subgridspec(2, len(groups) + 1, wspace=0.15, hspace=0.4,
+                                          width_ratios=[1] * len(groups) + [0.12])
+            levels = [0, 5, 10, 15, 20, 30, 40, 60]
+            for r, (lab, title, cmap_name) in enumerate([('Greening', 'Greening fraction (%)', 'Greens'),
+                                                         ('Browning', 'Browning fraction (%)', 'Oranges')]):
+                cmap = plt.get_cmap(cmap_name, len(levels) + 1)
+                norm = BoundaryNorm(levels, cmap.N, extend='max')
+                for k, g in enumerate(groups):
+                    ax = fig.add_subplot(bottom[r, k])
+                    M, N = mats[(g, lab)]
+                    for i in range(3):
+                        for j in range(3):
+                            yy = 2 - i
+                            if N[i, j] < min_n or not np.isfinite(M[i, j]):
+                                ax.add_patch(plt.Rectangle((j, yy), 1, 1, color='#EDEDED', ec='white', lw=1))
+                                ax.text(j + 0.5, yy + 0.5, '\u2013', ha='center', va='center',
+                                        fontsize=self.map_fs - 4, color='#999999')
+                                continue
+                            ax.add_patch(plt.Rectangle((j, yy), 1, 1, color=cmap(norm(M[i, j])), ec='white', lw=1))
+                            ax.text(j + 0.5, yy + 0.5, f'{M[i, j]:.0f}', ha='center', va='center',
+                                    fontsize=self.map_fs - 4, color='white' if M[i, j] >= 20 else 'black')
+                    ax.add_patch(plt.Rectangle((2, 2), 1, 1, fill=False, ec='k', lw=2.2))
+                    ax.set_xlim(0, 3)
+                    ax.set_ylim(0, 3)
+                    ax.set_aspect('equal')
+                    ax.tick_params(length=0, pad=2)
+                    for sp_ in ax.spines.values():
+                        sp_.set_visible(False)
+                    ax.set_xticks([0.5, 1.5, 2.5])
+                    ax.set_xticklabels(['Wet', 'Weak', 'Dry'] if r == 1 else [], fontsize=self.map_fs - 5)
+                    ax.set_yticks([0.5, 1.5, 2.5])
+                    ax.set_yticklabels(['Mod.', 'Sev.', 'Ext.'] if k == 0 else [], fontsize=self.map_fs - 5)
+                    if r == 0:
+                        ax.set_title(names[g], fontsize=self.map_fs - 3, pad=4,
+                                     fontweight='bold' if g == 'All' else 'normal')
+                    if k == len(groups) - 1:
+                        cax = fig.add_subplot(bottom[r, len(groups)])
+                        cb = mpl.colorbar.ColorbarBase(cax, cmap=cmap, norm=norm, boundaries=levels + [80],
+                                                       ticks=levels, extend='max', spacing='uniform')
+                        cb.set_label(title, fontsize=self.map_fs - 4)
+                        cb.ax.tick_params(labelsize=self.map_fs - 5)
+                        pos = cax.get_position()
+                        cax.set_position([pos.x0 + 0.01, pos.y0 + 0.1 * pos.height, pos.width, 0.8 * pos.height])
+                    if k == 0:
+                        ax.text(-0.8, 1.12 if r == 0 else 1.05, 'de'[r], transform=ax.transAxes, fontsize=24,
+                                fontweight='bold', va='bottom')
+                        ax.text(-0.8, 1.12 if r == 0 else 1.05, '      ' + title, transform=ax.transAxes,
+                                fontsize=self.map_fs - 2, va='bottom')
+            ## 2026-12-17: paper PDF without the note (the note goes in the caption)
+            paper_dir = this_root + rf'coworkplayground\figures\\'
+            T.mk_dir(paper_dir, force=True)
+            plt.savefig(paper_dir + 'Fig2_LAI_SPEI_overview.pdf', bbox_inches='tight')
+            ## 2026-12-17: note with the pixel filter and the sample of the boxed Extreme x Drying cell per group
+            box = []
+            for g in groups:
+                s_ = md if g == 'All' else md[md['group5'] == g]
+                x = s_[(s_['tier'] == 'Extreme') & (s_['SPEI_class'] == 'Drying')]
+                box.append(f"{names[g]} {len(x)} ({x['area_weight'].sum() / s_['area_weight'].sum() * 100:.0f}%)")
+            note = ('Pixels: megadrought (mean SPEI24 2000-2024 < -0.5) with a best SPEI scale (detrended LAI-SPEI '
+                    'r > 0). LAI trend > +0.5 / < -0.5 %/yr; SPEI trend > +0.1 / < -0.1 per decade.\n'
+                    'd, e: rows = severity (a), columns = SPEI trend (b); same colour scale in all panels; '
+                    '\u2013: < 30 pixels.\nBoxed Extreme \u00d7 Drying, pixels (% of the group\'s area): '
+                    + '; '.join(box))
+            fig.text(0.5, 0.045, note, ha='center', va='top', fontsize=self.map_fs - 5, color='#555555',
+                     linespacing=1.4)
+            plt.savefig(self.outdir + 'Slide_MODIS_LAI_SPEI_overview.png', dpi=300, bbox_inches='tight')
+            plt.savefig(self.outdir + 'Slide_MODIS_LAI_SPEI_overview.pdf', bbox_inches='tight')
+            plt.close()
+        print('saved Slide_MODIS_LAI_SPEI_overview')
+
+    def area_pct_col(self, s, col, c):
+        w = s['area_weight'].values
+        return np.sum(w[s[col].values == c]) / np.sum(w) * 100 if len(s) > 0 else np.nan
+
+    def matrix_cells(self, ax, M, colors, fs):
+        ## 3 x 3 coloured cells (row 0 at the bottom) with the % in each cell
+        for i in range(3):
+            for j in range(3):
+                ax.add_patch(plt.Rectangle((j, i), 1, 1, color=colors[i][j], ec='white', lw=1))
+                ax.text(j + 0.5, i + 0.5, f'{M[i, j]:.0f}', ha='center', va='center', fontsize=fs,
+                        color='white' if i == 2 and j != 1 else 'black')
+        ax.set_xlim(0, 3)
+        ax.set_ylim(0, 3)
+        ax.set_aspect('equal')
+        ax.tick_params(length=0, pad=2)
+        for sp_ in ax.spines.values():
+            sp_.set_visible(False)
+        ax.patch.set_alpha(0)
+
+    def time_series_long(self):
+        ## 2026-12-16: new Figure 1 (replaces time_series for the slide)
+        ## 2026-12-17: megadrought pixels only (mean SPEI24 2000-2024 < -0.5) for every series; + third row SIF / VOD
+        ##   a growing-season SPEI 1982-2024 (SPEI03 / 12 / 48 thin, SPEI24 bold; area-weighted)
+        ##   b SPEI trend 2000-2024 per scale (Sen per decade, Hamed-Rao p), as in time_series
+        ##   c GS LAI relative change 1982-2024 of SNU (1982-2024), GIMMS LAI4g (1982-2020), GLOBMAP (1982-2023), and
+        ##     MODIS Terra from 2000; relative change per pixel = (LAI - mean of the dataset's full record) / mean x 100
+        ##     (MODIS: 2000-2024 mean), then area-weighted mean
+        ##   d trend 2000-end of each dataset (Sen's slope of the regional relative change, % / yr, MK p)
+        ##   e GS relative change of LHSIF SIF (1996-2024) and VODCA CXKu VOD (1988-2021, 0.25 deg, value of the cell
+        ##     holding each pixel), same definition as c
+        ##   f their trends 2000-end, as d
+        ## growing season: each pixel's MODIS main-season months (half rule), same months every year
+        ## output: Slide_MODIS_time_series_long.png / .pdf (+ paper PDF coworkplayground\figures\Fig1_SPEI_LAI_time_series.pdf),
+        ##         *_megadrought.csv caches, Slide_MODIS_LAI_trend_4datasets.csv, Slide_MODIS_SIF_VOD_trend.csv
+        d = T.load_df(self.md_dff)
+        d = d[d['megadrought']]
+        tag = '_megadrought'
+        sp = self.spei_series(d, tag).loc[1982:2024]
+        lai = self.long_lai_series(d, tag)
+        tr_lai = self.lai_trend_table(lai)
+        sv = self.sif_vod_series(d, tag)
+        tr_sv = self.lai_trend_table(sv, names=['SIF', 'VOD'], outname='Slide_MODIS_SIF_VOD_trend.csv')
+        tr_sp, p_use = self.spei_trend_table(sp)
+        x0, x1 = 1981, 2025
+        with plt.rc_context(self.font):
+            fig = plt.figure(figsize=(self.figsize[0], self.figsize[1] * 1.85))
+            gsp = fig.add_gridspec(3, 2, width_ratios=[2.1, 1.2], height_ratios=[1, 1, 1], wspace=0.42, hspace=0.45)
+            ## a SPEI
+            ax = fig.add_subplot(gsp[0, 0])
+            ax.axhline(0, color='grey', lw=0.8)
+            for sc in self.scales:
+                c = f'SPEI{sc:02d}'
+                ax.plot(sp.index, sp[c], color=self.scale_colors[sc], lw=3.2 if sc == 24 else 1.4,
+                        label=f'SPEI{sc}', zorder=3 if sc == 24 else 2)
+            ax.axvline(1999.5, color='grey', ls=':', lw=1.5)
+            ax.set_xlim(x0, x1)
+            ax.set_ylabel('SPEI')
+            ax.legend(loc='lower left', ncol=2, frameon=False, fontsize=self.map_fs - 2, handlelength=1.5,
+                      columnspacing=1)
+            ax.spines[['top', 'right']].set_visible(False)
+            self.letter(ax, 'a', n_lines=0)
+            ## b SPEI trend per scale
+            ax = fig.add_subplot(gsp[0, 1])
+            self.draw_trend_bars(ax, tr_sp, p_use)
+            self.letter(ax, 'b', n_lines=0)
+            ## c, e relative change; d, f trends
+            for row, (tab, tr, names, ylab, lc, lt) in enumerate([
+                    (lai, tr_lai, self.lai_datasets, 'LAI relative\nchange (%)', 'c', 'd'),
+                    (sv, tr_sv, ['SIF', 'VOD'], 'SIF / VOD relative\nchange (%)', 'e', 'f')], start=1):
+                ax = fig.add_subplot(gsp[row, 0])
+                ax.axhline(0, color='grey', lw=0.8)
+                for name in names:
+                    y = tab[name].dropna()
+                    ax.plot(y.index, y.values, color=self.lai_colors[name], lw=self.lai_lw[name], label=name,
+                            zorder=3 if self.lai_lw[name] > 2 else 2)
+                ax.axvline(1999.5, color='grey', ls=':', lw=1.5)
+                ax.set_xlim(x0, x1)
+                ax.set_ylabel(ylab, fontsize=self.map_fs + 2)
+                ax.legend(loc='upper left', ncol=2, frameon=False, fontsize=self.map_fs - 2, handlelength=1.5,
+                          columnspacing=1)
+                ax.spines[['top', 'right']].set_visible(False)
+                self.letter(ax, lc, n_lines=0)
+                ax = fig.add_subplot(gsp[row, 1])
+                self.dataset_trend_bars(ax, tr, 'LAI trend\n(% / yr)' if row == 1 else 'Trend\n(% / yr)')
+                self.letter(ax, lt, n_lines=0)
+            plt.savefig(self.outdir + 'Slide_MODIS_time_series_long.png', dpi=300, bbox_inches='tight')
+            plt.savefig(self.outdir + 'Slide_MODIS_time_series_long.pdf', bbox_inches='tight')
+            paper_dir = this_root + rf'coworkplayground\figures\\'
+            T.mk_dir(paper_dir, force=True)
+            plt.savefig(paper_dir + 'Fig1_SPEI_LAI_time_series.pdf', bbox_inches='tight')
+            plt.close()
+        print('saved Slide_MODIS_time_series_long')
+
+    def dataset_trend_bars(self, ax, tr, ylab):
+        ## bars of the trend 2000-end per dataset (colour of its line), p value above / below each bar
+        xx = np.arange(len(tr))
+        for k, r in tr.iterrows():
+            ax.bar(k, r['sen_slope_pct_per_yr'], width=0.7, color=self.lai_colors[r['dataset']])
+        span = np.nanmax(np.abs(tr['sen_slope_pct_per_yr'])) + 1e-9
+        for k, r in tr.iterrows():
+            v = r['sen_slope_pct_per_yr']
+            ax.text(k, v + (0.05 * span if v >= 0 else -0.05 * span), self.p_text(r['p_MK']) + self.star(r['p_MK']),
+                    ha='center', va='bottom' if v >= 0 else 'top', fontsize=self.map_fs - 3, color='#444444')
+        ax.axhline(0, color='k', lw=1)
+        ax.set_xticks(xx)
+        ax.set_xticklabels([f"{n}\n{p}" for n, p in zip(tr['dataset'], tr['period'])], fontsize=self.map_fs - 5)
+        ax.set_ylabel(ylab, fontsize=self.map_fs + 1)
+        ax.set_ylim(min(-0.35 * span, 1.35 * np.nanmin(tr['sen_slope_pct_per_yr'])),
+                    max(0.35 * span, 1.35 * np.nanmax(tr['sen_slope_pct_per_yr'])))
+        if len(tr) < 3:
+            ax.set_xlim(-0.8, len(tr) - 0.2)
+        ax.spines[['top', 'right']].set_visible(False)
+
+    def sif_vod_series(self, d, tag=''):
+        ## 2026-12-17: regional GS relative change of LHSIF (dic, 0.05 deg, Jan 1996 - Dec 2024) and VODCA CXKu VOD
+        ##   (monthly tifs, 0.25 deg, 1988-2021; each 0.05 deg pixel takes its 0.25 deg cell), rows = 1982-2024, cached
+        outf = self.outdir + f'SIF_VOD_GS_1982_2024_regional{tag}.csv'
+        if os.path.isfile(outf):
+            return pd.read_csv(outf, index_col=0)
+        from MODIS_Terra_GS_extraction import MODIS_Terra_GS_extraction
+        from osgeo import gdal
+        E = MODIS_Terra_GS_extraction()
+        years = np.arange(1982, 2025)
+        E.year_list = list(years)
+        gs = T.load_df(self.gs_dir + 'growing_season_MODIS_Terra.df').loc[d.index]
+        window_dic = E.monthly_window(gs)
+        w = d['area_weight'].values
+        out = pd.DataFrame(index=years)
+        ## SIF
+        y_first, y_last = self.sif_years
+        spatial_dic = T.load_npy_dir(self.sif_dic_dir)
+        n = (y_last - y_first + 1) * 12
+        arr = np.full((len(d), n), np.nan, dtype=np.float32)
+        for i, pix in enumerate(d.index):
+            if pix in spatial_dic and len(spatial_dic[pix]) == n:
+                arr[i] = np.array(spatial_dic[pix], dtype=float)
+        del spatial_dic
+        arr[arr < 0] = np.nan
+        out['SIF'] = self.rel_change(E, arr, window_dic, d, y_first, y_last, years, w, 'SIF')
+        ## VOD: 2026-12-17 read the 0.25 deg dic (Wen's VOD_processing tif_to_dic); key (r, c) = row/col of the
+        ##   monthly tif grid, values in the order of the sorted tif names; each 0.05 deg pixel takes its 0.25 deg cell
+        y_first, y_last = self.vod_years
+        months = sorted(f.split('.')[0] for f in os.listdir(self.vod_tif_dir) if f.endswith('.tif'))
+        ds = gdal.Open(self.vod_tif_dir + months[0] + '.tif')
+        gt = ds.GetGeoTransform()
+        nrow, ncol = ds.RasterYSize, ds.RasterXSize
+        ds = None
+        idx = {m: i for i, m in enumerate(months)}
+        need = [f'{y}{m:02d}01' for y in range(y_first, y_last + 1) for m in range(1, 13)]
+        sel = np.array([idx.get(m, -1) for m in need])
+        print('VOD | dic values per cell:', len(months), f'({months[0]} .. {months[-1]})',
+              '| months missing, left NaN:', [m for m in need if m not in idx])
+        lon, lat = d['lon'].values, d['lat'].values
+        rr = np.floor((lat - gt[3]) / gt[5]).astype(int)
+        cc = np.floor((lon - gt[0]) / gt[1]).astype(int)
+        ok = (rr >= 0) & (rr < nrow) & (cc >= 0) & (cc < ncol)
+        vod_dic = T.load_npy_dir(self.vod_dic_dir)
+        cell = {}
+        for key in set(zip(rr[ok], cc[ok])):
+            v = vod_dic.get((int(key[0]), int(key[1])))
+            if v is None or len(v) != len(months):
+                continue
+            v = np.array(v, dtype=float)
+            v = np.where(sel >= 0, v[np.maximum(sel, 0)], np.nan)
+            v[(v <= 0) | (v > 5) | ~np.isfinite(v)] = np.nan
+            cell[key] = v
+        del vod_dic
+        arr = np.full((len(d), len(need)), np.nan, dtype=np.float32)
+        for i in np.where(ok)[0]:
+            v = cell.get((rr[i], cc[i]))
+            if v is not None:
+                arr[i] = v
+        print('VOD | 0.25 deg cells used:', len(cell))
+        out['VOD'] = self.rel_change(E, arr, window_dic, d, y_first, y_last, years, w, 'VOD')
+        out.to_csv(outf)
+        return out
+
+    def rel_change(self, E, arr, window_dic, d, y_first, y_last, years, w, name):
+        ## GS mean per pixel and year -> (value - pixel mean of the record) / mean x 100 -> area-weighted mean
+        v = E.window_mean(arr, window_dic, d.index, y_first)
+        v[:, (years < y_first) | (years > y_last)] = np.nan
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            rel = (v / np.nanmean(v, axis=1)[:, None] - 1) * 100
+        print(name, '| pixels with a GS value:', int(np.isfinite(v).any(axis=1).sum()), 'of', len(d))
+        return self.wmean(rel, w)
+
+    def long_lai_series(self, d, tag=''):
+        ## regional GS LAI relative change per dataset (rows = 1982-2024), cached
+        outf = self.outdir + f'LAI_GS_1982_2024_regional_4datasets{tag}.csv'
+        if os.path.isfile(outf):
+            return pd.read_csv(outf, index_col=0)
+        from MODIS_Terra_GS_extraction import MODIS_Terra_GS_extraction
+        E = MODIS_Terra_GS_extraction()
+        years = np.arange(1982, 2025)
+        E.year_list = list(years)
+        gs = T.load_df(self.gs_dir + 'growing_season_MODIS_Terra.df').loc[d.index]
+        window_dic = E.monthly_window(gs)
+        w = d['area_weight'].values
+        out = pd.DataFrame(index=years)
+        for name, (fdir, y_first, y_last) in self.lai_long_dic.items():
+            spatial_dic = T.load_npy_dir(fdir)
+            n = (y_last - y_first + 1) * 12
+            arr = np.full((len(d), n), np.nan, dtype=np.float32)
+            n_bad = 0
+            for i, pix in enumerate(d.index):
+                if pix in spatial_dic:
+                    v = np.array(spatial_dic[pix], dtype=float)
+                    if len(v) == n:
+                        arr[i] = v
+                    else:
+                        n_bad += 1
+            del spatial_dic
+            arr[arr < 0] = np.nan
+            v = E.window_mean(arr, window_dic, d.index, y_first)
+            v[:, years > y_last] = np.nan
+            with warnings.catch_warnings():
+                warnings.simplefilter('ignore')
+                rel = (v / np.nanmean(v, axis=1)[:, None] - 1) * 100
+            out[name] = self.wmean(rel, w)
+            print(name, '| pixels with a GS LAI:', int(np.isfinite(v).any(axis=1).sum()), 'of', len(d),
+                  '| other series length:', n_bad)
+            del arr, v, rel
+        out['MODIS'] = self.lai_series(d, tag)['All'].reindex(years)
+        out.to_csv(outf)
+        return out
+
+    def lai_trend_table(self, lai, names=None, outname='Slide_MODIS_LAI_trend_4datasets.csv'):
+        ## Sen's slope (% / yr) and MK p of the regional relative change, 2000 to the last year of each dataset
+        rows = []
+        for name in (self.lai_datasets if names is None else names):
+            y = lai.loc[2000:2024, name].dropna()
+            s, p = self.sen_mk(y)
+            rows.append([name, f"{int(y.index[0]) % 100:02d}-{int(y.index[-1]) % 100:02d}", s, p])
+        tab = pd.DataFrame(rows, columns=['dataset', 'period', 'sen_slope_pct_per_yr', 'p_MK'])
+        tab.to_csv(self.outdir + outname, index=False)
+        print(tab.round(4).to_string())
+        return tab
+
+    def spei_trend_table(self, sp):
+        ## 2026-12-15 (paper): trend of the regional growing-season SPEI 2000-2024 for each scale; Sen's slope per
+        ##   decade; Mann-Kendall p and Hamed-Rao modified MK p (long scales are strongly autocorrelated); the
+        ##   labels use the Hamed-Rao p (original MK p if pymannkendall is missing) -> Slide_MODIS_SPEI_trend_bars.csv
+        sp = sp.loc[2000:2024]
+        try:
+            import pymannkendall as mk
+        except ImportError:
+            mk = None
+            print('pymannkendall not installed: labels use the original MK p (pip install pymannkendall)')
+        rows = []
+        for sc in self.scales:
+            y = sp[f'SPEI{sc:02d}'].dropna()
+            slope = stats.theilslopes(y.values, y.index.values.astype(float))[0] * 10
+            p_mk = stats.kendalltau(y.index.values, y.values).pvalue
+            p_hr = mk.hamed_rao_modification_test(y.values).p if mk is not None else np.nan
+            rows.append([sc, slope, p_mk, p_hr])
+        tab = pd.DataFrame(rows, columns=['scale', 'sen_slope_per_decade', 'p_MK', 'p_HamedRao'])
+        tab.to_csv(self.outdir + 'Slide_MODIS_SPEI_trend_bars.csv', index=False)
+        print(tab.round(4).to_string())
+        p_use = tab['p_HamedRao'] if mk is not None else tab['p_MK']
+        return tab, p_use
+
+    def draw_trend_bars(self, ax, tab, p_use):
+        ## bars coloured as the scales of the time series when p < 0.05, grey otherwise; exact p on every bar
+        xx = np.arange(len(tab))
+        cols = [self.scale_colors[sc] if p < 0.05 else '#BDBDBD' for sc, p in zip(tab['scale'], p_use)]
+        ax.bar(xx, tab['sen_slope_per_decade'], color=cols, width=0.7)
+        ax.axhline(0, color='k', lw=1)
+        span = np.nanmax(np.abs(tab['sen_slope_per_decade'])) + 1e-9
+        for x, v, p in zip(xx, tab['sen_slope_per_decade'], p_use):
+            ax.text(x, v + (0.05 * span if v >= 0 else -0.05 * span), self.p_text(p) + self.star(p), ha='center',
+                    va='bottom' if v >= 0 else 'top', fontsize=self.map_fs - 3, color='#444444')
+        ax.set_xticks(xx)
+        ax.set_xticklabels([f'{sc:02d}' for sc in tab['scale']])
+        ax.set_xlabel('SPEI scale (months)', fontsize=self.map_fs + 1)
+        ax.set_ylabel('SPEI trend 2000-24\n(per decade)', fontsize=self.map_fs + 1)
+        ax.set_ylim(-1.35 * span, max(0.35 * span, 1.35 * np.nanmax(tab['sen_slope_per_decade'])))
+        ax.spines[['top', 'right']].set_visible(False)
+
+    def wmean(self, arr, w):
+        ## area-weighted mean over pixels (rows) for each year (column), NaN skipped
+        ok = np.isfinite(arr)
+        return np.sum(np.where(ok, arr, 0) * w[:, None], axis=0) / np.sum(ok * w[:, None], axis=0)
+
+    def spei_series(self, d, tag=''):
+        outf = self.outdir + f'SPEI_GS_1958_2024_regional{tag}.csv'   ## 2026-12-17: tag for the pixel set
+        if os.path.isfile(outf):
+            return pd.read_csv(outf, index_col=0)
+        from MODIS_Terra_GS_extraction import MODIS_Terra_GS_extraction   ## lazy: only this figure needs it
+        E = MODIS_Terra_GS_extraction()
+        E.year_list = list(self.spei_years)
+        gs = T.load_df(self.gs_dir + 'growing_season_MODIS_Terra.df').loc[d.index]
+        window_dic = E.monthly_window(gs)
+        w = d['area_weight'].values
+        out = pd.DataFrame(index=self.spei_years)
+        for sc in self.scales:
+            spei = E.monthly_SPEI(d.index, sc)
+            v = E.window_mean(spei, window_dic, d.index, E.spei_first_year)
+            out[f'SPEI{sc:02d}'] = self.wmean(v, w)
+            del spei
+        out.to_csv(outf)
+        return out
+
+    def lai_series(self, d, tag=''):
+        outf = self.outdir + f'LAI_GS_2000_2024_regional{tag}.csv'
+        if os.path.isfile(outf):
+            return pd.read_csv(outf, index_col=0)
+        df = T.load_df(self.gs_dir + 'GS_MODIS_Terra.df')
+        lai = df.pivot_table(index='pix', columns='year', values='GS_LAI').reindex(index=d.index,
+                                                                                columns=self.lai_years).values
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            rel = (lai / np.nanmean(lai, axis=1)[:, None] - 1) * 100
+        w = d['area_weight'].values
+        out = pd.DataFrame(index=self.lai_years)
+        out['All'] = self.wmean(rel, w)
+        for g in self.groups5:
+            m = (d['group5'] == g).values
+            out[g] = self.wmean(rel[m], w[m])
+        out.to_csv(outf)
+        return out
+
+    def sen_mk(self, y):
+        x = y.index.values.astype(float)
+        v = y.values
+        ok = np.isfinite(v)
+        return stats.theilslopes(v[ok], x[ok])[0], stats.kendalltau(x[ok], v[ok]).pvalue
+
+    def area_pct(self, s, c):
+        w = s['area_weight'].values
+        return np.sum(w[s['LAI_class'].values == c]) / np.sum(w) * 100 if len(s) > 0 else np.nan
+
+
+
+def main():
+    MODIS_Terra_slides().run()
+    pass
+
+
+if __name__ == '__main__':
+    main()

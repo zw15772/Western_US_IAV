@@ -324,7 +324,7 @@ class LHSIF_GS_time_series(LHSIF_base):
     ## 2026-12-14: growing-season SIF time series, 1996-2024, area-weighted mean over the pixels of GS_LHSIF{WIN}.df
     ##   (growing_season_extraction.GS_SIF_LHSIF; SNU growing-season window per pixel, same pixels as GS_SNU{WIN}.df)
     ##   only pixels with all 29 years, so the mean is not changed by pixels dropping in and out
-    ##   trends 1996-2024 and 2000-2024 with exact p; grey dashed lines: sensor changes
+    ##   trend 2000-2024 with exact p; grey dashed line at 2000
     def run(self):
         from window_config import WIN, R2
         outdir = this_root + rf'{R2}\02_vegetation\LHSIF\\'
@@ -338,21 +338,18 @@ class LHSIF_GS_time_series(LHSIF_base):
         ts.to_csv(outdir + f'LHSIF_GS_time_series{WIN}.csv')
         x = ts.index.values
         y = ts.values
-        res = stats.linregress(x, y)
         x2 = x[x >= 2000]
         res2 = stats.linregress(x2, ts.loc[x2].values)
         with plt.rc_context({'font.size': 24}):
             fig, ax = plt.subplots(figsize=(16, 8))
             ax.plot(x, y, 'o-', color='tab:green', lw=2.5, ms=9)
-            ax.plot(x, res.intercept + res.slope * x, color='k', lw=2.5,
-                    label=f'1996-2024: {res.slope:.4f} /yr, p = {res.pvalue:.3f}')
+            ## 2026-12-15: only the 2000-2024 trend; one dashed line at 2000 (sensor-change lines removed)
             ax.plot(x2, res2.intercept + res2.slope * x2, color='tab:red', lw=2.5,
                     label=f'2000-2024: {res2.slope:.4f} /yr, p = {res2.pvalue:.3f}')
-            for xv in [2003, 2007, 2012]:   ## GOME->SCIAMACHY, GOME-2A start, SCIAMACHY end
-                ax.axvline(xv, color='grey', ls='--', lw=1.5)
+            ax.axvline(2000, color='grey', ls='--', lw=1.5)
             ax.set_xlabel('Year')
             ax.set_ylabel('Growing-season SIF (LHSIF)')
-            ax.legend(frameon=False, fontsize=22)
+            ax.legend(frameon=False, fontsize=22, loc='lower center')   ## 2026-12-15: upper right covered 2011, upper left covered 2008 and the 2000 line
             plt.savefig(outdir + f'LHSIF_GS_time_series{WIN}.png', dpi=300, bbox_inches='tight')
             plt.savefig(outdir + f'LHSIF_GS_time_series{WIN}.pdf', bbox_inches='tight')
             plt.close()
