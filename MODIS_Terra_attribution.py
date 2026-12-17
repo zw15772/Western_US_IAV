@@ -1,0 +1,645 @@
+# coding='utf-8'
+## 2026-12-16: attribution of the MODIS Terra GS LAI trend 2000-2024 in the megadrought area (SPEI24 < -0.5)
+##   two separate models: Forest and Grass perennial (group5 of megadrought_SPEI24.df)
+## target : LAI_GS_trend_rel = relative Sen's slope of the main-season GS LAI (% / yr), MODIS_Terra_GS_extraction.py
+## model  : XGBoost regression (area-weighted), 1 x 1 deg block CV and random CV (5 folds), SHAP (pred_contribs)
+## classes:
+##   Elevation_download     GMTED2010 mean elevation on the template grid from GEE (once)
+##                          -> Data\DEM\elevation_GMTED2010_005deg.tif
+##   MODIS_Terra_drivers    per pixel driver table (cache, delete to rebuild; SWE / beetle added when available)
+##                          -> Result2\04_attribution\MODIS_Terra\drivers_MODIS_Terra.df
+##   MODIS_Terra_attribution  XGBoost + SHAP per group
+##                          -> Result2\04_attribution\MODIS_Terra\
+##                             attribution_skill.csv              per group: n, R2 block CV / random CV / train
+##                             attribution_importance_{group}.csv per driver: mean |SHAP| (%), direction (Spearman
+##                                                                driver vs SHAP), driver median
+##                             attribution_SHAP_{group}.df        per pixel SHAP values
+##                             Fig_attribution_{group}.png / .pdf a importance, b observed vs predicted (block CV),
+##                                                                c-f dependence of the top 4 drivers
+## drivers (2000-2024 unless noted; GS = each pixel's main-season months, gs_start_month - gs_end_month):
+##   drought   SPEI24_mean        mean SPEI24 2000-2024 (all months)                      megadrought_SPEI24.df
+##             SPEI48_trend       Sen's slope of GS SPEI48 (/ decade)                     GS_MODIS_Terra.df
+##             SPEI_best_trend    2026-12-16: Sen's slope of the GS SPEI at each pixel's best scale (/ decade)
+##                                bestscale_SPEI_trend.df (MODIS_Terra_slides.bivariate_bestscale_SPEI_LAI)
+##             MYD_n_events       number of multi-year droughts: runs >= 2 years of GS SPEI12 <= -1
+##             MYD_max_duration   longest run of drought years (GS SPEI12 <= -1), years
+##   atmosphere VPD_trend         Sen's slope of GS mean VPD (/ decade)                   TerraClimate vpd
+##             Tmax_trend         Sen's slope of GS mean Tmax (degC / decade)             TerraClimate tmax (tmin from 2003 only)
+##   water     P_trend            Sen's slope of water-year P (Oct-Sep), % of mean / decade   TerraClimate ppt
+##             monsoon_frac       Jul-Sep share of annual P
+##             SWE_trend          Sen's slope of UA peak SWE (Dec-May max) (mm / decade)  Data\UA_SWE\peak (WY2000-2023, >= 20 WY)
+##   disturbance burn_frac        MTBS burned fraction 2000-2024 (union)                  Result\Dataframe\MTBS
+##             fire_freq          number of years 2000-2024 with burned fraction >= 0.1
+##             years_since_fire   2024 - last year (1984-2024) with burned fraction >= 0.1; never burned = 41
+##             beetle_frac        IDS bark beetle, max damaged fraction 2000-2024 (forest; only if IDS_beetle.df exists)
+##   ecosystem TRE_init / PFG_init / AFG_init   RAP cover, mean 2000-2004
+##             LAI_init           mean GS LAI 2000-2004
+##             elevation          GMTED2010 mean elevation (m)
+##             AI                 2026-12-16: P / PET 2000-2024 (replaces AI_base, P / PET 1982-1999)
+from __Global__ import *
+import warnings
+
+
+class Elevation_download():
+    ## 2026-12-16: GMTED2010 (7.5 arc-second) mean elevation, area mean to the template grid, from GEE
+    def __init__(self):
+        self.ee_project = 'starproject-487101'
+        self.outdir = data_root + rf'DEM\\'
+        T.mk_dir(self.outdir, force=True)
+        self.outf = self.outdir + 'elevation_GMTED2010_005deg.tif'
+        self.x0, self.y0, self.res, self.nrow, self.ncol = -124.52916666666665, 48.97916666666667, 0.05, 468, 449
+        self.nodata = -999999
+        pass
+
+    def run(self):
+        if os.path.isfile(self.outf):
+            print('exists', self.outf)
+            return
+        import ee
+        try:
+            ee.Initialize(project=self.ee_project)
+        except Exception:
+            ee.Authenticate()
+            ee.Initialize(project=self.ee_project)
+        dem = ee.Image('USGS/GMTED2010_FULL').select('mea')
+        img = (dem.setDefaultProjection(dem.projection())
+               .reduceResolution(reducer=ee.Reducer.mean(), maxPixels=4096)
+               .reproject(crs='EPSG:4326', crsTransform=[self.res, 0, self.x0, 0, -self.res, self.y0])
+               .unmask(self.nodata).toFloat())
+        request = {
+            'expression': img,
+            'fileFormat': 'GEO_TIFF',
+            'grid': {
+                'dimensions': {'width': self.ncol, 'height': self.nrow},
+                'affineTransform': {'scaleX': self.res, 'shearX': 0, 'translateX': self.x0,
+                                    'shearY': 0, 'scaleY': -self.res, 'translateY': self.y0},
+                'crsCode': 'EPSG:4326',
+            },
+        }
+        data = ee.data.computePixels(request)
+        with open(self.outf, 'wb') as f:
+            f.write(data)
+        arr = np.array(ToRaster().raster2array(self.outf)[0], dtype=float)
+        arr[arr <= self.nodata + 1] = np.nan
+        print('saved', self.outf, '| shape', arr.shape, '| range', np.nanmin(arr), np.nanmax(arr))
+
+
+class MTBS_severity_download(Elevation_download):
+    ## 2026-12-17: MTBS annual burn severity mosaics (GEE USFS/GTAC/MTBS/annual_burn_severity_mosaics/v1, 30 m,
+    ##   band Severity: 1 unburned-low, 2 low, 3 moderate, 4 high, 5 increased greenness, 6 non-mapping)
+    ##   high-severity burned fraction = share of each 0.05 deg cell burned at high severity (class 4) at least once
+    ##   2000-last mosaic year -> Data\MTBS_severity\high_severity_frac_2000_2024.tif
+    def __init__(self):
+        super().__init__()
+        self.outdir = data_root + rf'MTBS_severity\\'
+        T.mk_dir(self.outdir, force=True)
+        self.outf = self.outdir + 'high_severity_frac_2000_2024.tif'
+        pass
+
+    def run(self):
+        if os.path.isfile(self.outf):
+            print('exists', self.outf)
+            return
+        import ee
+        try:
+            ee.Initialize(project=self.ee_project)
+        except Exception:
+            ee.Authenticate()
+            ee.Initialize(project=self.ee_project)
+        region = ee.Geometry.Rectangle([self.x0, self.y0 - self.nrow * self.res, self.x0 + self.ncol * self.res, self.y0])
+        col = ee.ImageCollection('USFS/GTAC/MTBS/annual_burn_severity_mosaics/v1') \
+            .filterDate('2000-01-01', '2025-01-01').filterBounds(region)   ## 2026-12-17: CONUS mosaics only
+        years = col.aggregate_array('system:time_start').map(lambda t: ee.Date(t).get('year')).distinct().sort()
+        print('MTBS severity mosaic years:', years.getInfo(), '| images:', col.size().getInfo())
+        hi = col.map(lambda im: im.select('Severity').eq(4)).max().unmask(0)
+        img = (hi.setDefaultProjection(col.first().projection())
+               .reduceResolution(reducer=ee.Reducer.mean(), maxPixels=65536)
+               .reproject(crs='EPSG:4326', crsTransform=[self.res, 0, self.x0, 0, -self.res, self.y0])
+               .unmask(self.nodata).toFloat().rename('frac'))
+        ## 2026-12-17: request in tiles of 20 x 20 cells (1 x 1 deg): GEE counts every 30 m pixel of every yearly
+        ##   mosaic (~25 x ~30000 per 0.05 deg cell, limit 2^31) and limits the size of the 30 m reprojection, so
+        ##   long row bands fail -> ~550 small requests, progress printed per tile row
+        tile = 20
+        arr = np.full((self.nrow, self.ncol), np.nan)
+        for r0 in range(0, self.nrow, tile):
+            nr = min(tile, self.nrow - r0)
+            for c0 in range(0, self.ncol, tile):
+                nc = min(tile, self.ncol - c0)
+                request = {
+                    'expression': img,
+                    'fileFormat': 'NUMPY_NDARRAY',
+                    'grid': {
+                        'dimensions': {'width': nc, 'height': nr},
+                        'affineTransform': {'scaleX': self.res, 'shearX': 0, 'translateX': self.x0 + c0 * self.res,
+                                            'shearY': 0, 'scaleY': -self.res, 'translateY': self.y0 - r0 * self.res},
+                        'crsCode': 'EPSG:4326',
+                    },
+                }
+                for attempt in range(3):
+                    try:
+                        data = ee.data.computePixels(request)
+                        break
+                    except Exception as e:
+                        print('retry', r0, c0, e)
+                        if attempt == 2:
+                            raise
+                arr[r0:r0 + nr, c0:c0 + nc] = np.array(data['frac'], dtype=float)
+            print(f'rows {r0}-{r0 + nr - 1} of {self.nrow}')
+        arr[arr <= self.nodata + 1] = np.nan
+        D = DIC_and_TIF(tif_template=data_root + rf'basedata\template_align.tif')
+        D.arr_to_tif(arr.copy(), self.outf)
+        print('saved', self.outf, '| cells > 0:', int(np.nansum(arr > 0)), '| max', np.nanmax(arr))
+
+
+class MODIS_Terra_drivers():
+    def __init__(self):
+        self.mega_dff = this_root + rf'Result2\01_drought\MODIS_Terra_megadrought\megadrought_SPEI24.df'
+        self.gs_dff = this_root + rf'Result2\02_vegetation\MODIS_Terra_GS\GS_MODIS_Terra.df'
+        self.pheno_dff = this_root + rf'Result2\02_vegetation\MODIS_Terra_GS\growing_season_MODIS_Terra.df'
+        self.fire_dir = result_root + rf'Dataframe\MTBS\\'
+        self.rap_dff = result_root + rf'Dataframe\RAP\RAP_cover.df'
+        self.beetle_dff = result_root + rf'Dataframe\IDS\IDS_beetle.df'
+        self.bestscale_dff = this_root + rf'Result2\01_drought\MODIS_Terra_megadrought\bestscale_SPEI_trend.df'
+        self.dem_f = data_root + rf'DEM\elevation_GMTED2010_005deg.tif'
+        self.swe_dir = data_root + rf'UA_SWE\peak\\'
+        self.burn_sev_f = data_root + rf'MTBS_severity\high_severity_frac_2000_2024.tif'   ## 2026-12-17
+        self.outdir = this_root + rf'Result2\04_attribution\MODIS_Terra\\'
+        T.mk_dir(self.outdir, force=True)
+        self.drivers_dff = self.outdir + 'drivers_MODIS_Terra.df'
+        self.groups = ['Forest', 'Grass perennial']
+        self.years = np.arange(2000, 2025)
+        self.init_years = (2000, 2004)
+        self.ai_years = (2000, 2024)   ## 2026-12-16: was 1982-1999
+        self.drought_thr = -1
+        self.min_frac = 0.1   ## burned fraction counted as a fire year (as MTBS_processing.py)
+        self.min_years = 20   ## valid years needed for a trend
+        pass
+
+    def run(self):
+        if not os.path.isfile(self.drivers_dff):
+            self.build()
+        df = T.load_df(self.drivers_dff)
+        df = self.add_optional(df)
+        print(df.groupby('group5').size().to_string())
+        print(df.describe().T.round(3).to_string())
+        pass
+
+    def build(self):
+        mega = T.load_df(self.mega_dff)
+        d = mega[mega['megadrought'] & mega['group5'].isin(self.groups)]
+        d = d[['lon', 'lat', 'area_weight', 'group5', 'tier', 'LAI_GS_trend_rel', 'LAI_GS_p_MK', 'LAI_class',
+               'SPEI24_mean_2000_2024']].rename(columns={'SPEI24_mean_2000_2024': 'SPEI24_mean'})
+        pix_list = list(d.index)
+        print('pixels:', len(pix_list))
+        ## SPEI and initial LAI from the pixel-year GS table
+        gs = T.load_df(self.gs_dff)
+        gs = gs[gs['pix'].isin(set(pix_list)) & gs['year'].between(self.years[0], self.years[-1])]
+        lai = gs.pivot_table(index='pix', columns='year', values='GS_LAI').reindex(index=pix_list, columns=self.years)
+        iy = (self.years >= self.init_years[0]) & (self.years <= self.init_years[1])
+        d['LAI_init'] = np.nanmean(lai.values[:, iy], axis=1)
+        s48 = gs.pivot_table(index='pix', columns='year', values='GS_SPEI48').reindex(index=pix_list, columns=self.years)
+        d['SPEI48_trend'] = self.sen(s48.values) * 10
+        s12 = gs.pivot_table(index='pix', columns='year', values='GS_SPEI12').reindex(index=pix_list, columns=self.years)
+        d['MYD_n_events'], d['MYD_max_duration'] = self.drought_runs(s12.values)
+        del gs
+        ## TerraClimate: GS VPD and Tmax, water-year P, monsoon share, baseline aridity
+        ph = T.load_df(self.pheno_dff)[['gs_start_month', 'gs_end_month']].reindex(pix_list)
+        mon = np.arange(1, 13)[None, :]
+        s, e = ph['gs_start_month'].values[:, None], ph['gs_end_month'].values[:, None]
+        in_win = np.where(s <= e, (mon >= s) & (mon <= e), (mon >= s) | (mon <= e))   ## wrap: calendar-year months
+        vpd = self.monthly('vpd', pix_list, 2000, 2024)
+        d['VPD_trend'] = self.sen(self.gs_mean(vpd, in_win)) * 10
+        del vpd
+        tmax = self.monthly('tmax', pix_list, 2000, 2024)
+        d['Tmax_trend'] = self.sen(self.gs_mean(tmax, in_win)) * 10
+        del tmax
+        ppt = self.monthly('ppt', pix_list, 1999, 2024)   ## year x month, 1999 for Oct-Dec of WY2000
+        flat = ppt.reshape(len(pix_list), -1)
+        wy = np.stack([flat[:, 9 + 12 * k: 21 + 12 * k].sum(axis=1) for k in range(len(self.years))], axis=1)
+        wy[~np.isfinite(wy)] = np.nan
+        d['P_trend'] = self.sen(wy) * 10 / np.nanmean(wy, axis=1) * 100
+        cal = ppt[:, 1:]   ## 2000-2024
+        d['monsoon_frac'] = cal[:, :, 6:9].sum(axis=(1, 2)) / cal.sum(axis=(1, 2))
+        del ppt, flat, cal
+        p_b = self.monthly('ppt', pix_list, *self.ai_years).sum(axis=2)
+        pet_b = self.monthly('pet', pix_list, *self.ai_years).sum(axis=2)
+        d['AI'] = np.nanmean(p_b, axis=1) / np.nanmean(pet_b, axis=1)
+        del p_b, pet_b
+        ## fire (no MTBS record = not burned)
+        fire = T.load_df(self.fire_dir + 'MTBS_fire.df')
+        d['burn_frac'] = fire['burn_frac_2000_2024'].reindex(pix_list).fillna(0).values
+        frac = np.load(self.fire_dir + 'burn_frac_1984_2024.npy')   ## year x row x col
+        fy = np.arange(1984, 2025)
+        rr = np.array([p[0] for p in pix_list])
+        cc = np.array([p[1] for p in pix_list])
+        b = frac[:, rr, cc] >= self.min_frac
+        del frac
+        d['fire_freq'] = b[fy >= 2000].sum(axis=0)
+        last = np.where(b.any(axis=0), fy[len(fy) - 1 - np.argmax(b[::-1], axis=0)], np.nan)
+        d['years_since_fire'] = np.where(np.isfinite(last), 2024 - last, 2024 - 1983)
+        ## RAP cover 2000-2004
+        rap = T.load_df(self.rap_dff)
+        rap = rap[rap['pix'].isin(set(pix_list)) & rap['year'].between(*self.init_years)]
+        for c in ['TRE', 'SHR', 'PFG', 'AFG']:   ## 2026-12-16: + SHR for the pooled model
+            g = rap.groupby('pix')[f'RAP_{c}']
+            m = g.mean().where(g.count() >= 3)
+            d[f'{c}_init'] = m.reindex(pix_list).values
+        del rap
+        ## elevation
+        if os.path.isfile(self.dem_f):
+            dem = np.array(ToRaster().raster2array(self.dem_f)[0], dtype=float)
+            dem[dem < -1000] = np.nan
+            d['elevation'] = dem[rr, cc]
+        else:
+            print('no DEM yet: run Elevation_download first; elevation = NaN')
+            d['elevation'] = np.nan
+        T.save_df(d, self.drivers_dff)
+        T.df_to_excel(d.head(2000), self.drivers_dff.replace('.df', '_head'))
+        print('drivers saved:', len(d))
+
+    def add_optional(self, d):
+        ## SWE trend (when all 25 water years of UA peak SWE exist), beetle (when IDS_beetle.df exists), elevation
+        changed = False
+        pix_list = list(d.index)
+        rr = np.array([p[0] for p in pix_list])
+        cc = np.array([p[1] for p in pix_list])
+        if 'SWE_trend' not in d.columns:
+            fs = [self.swe_dir + f'WY{y}.tif' for y in self.years]
+            n_ok = sum(os.path.isfile(f) for f in fs)
+            if n_ok >= self.min_years:   ## 2026-12-16: UA SWE ends WY2023 -> missing water years = NaN
+                Y = np.stack([np.array(ToRaster().raster2array(f)[0], dtype=float)[rr, cc] if os.path.isfile(f)
+                              else np.full(len(rr), np.nan) for f in fs], axis=1)
+                Y[Y < 0] = np.nan
+                trend = self.sen(Y) * 10
+                d['SWE_trend'] = np.where(np.nanmax(Y, axis=1) > 0, trend, 0)   ## no snow = no SWE change
+                changed = True
+            else:
+                print(f'UA SWE peak: {n_ok} of {len(fs)} water years -> SWE_trend left out (rerun UA_SWE_processing.py)')
+        if 'SPEI_best_trend' not in d.columns:   ## 2026-12-16
+            d['SPEI_best_trend'] = T.load_df(self.bestscale_dff)['spei_trend'].reindex(pix_list).values
+            changed = True
+        if 'AI' not in d.columns:   ## 2026-12-16: P / PET 2000-2024
+            p_b = self.monthly('ppt', pix_list, *self.ai_years).sum(axis=2)
+            pet_b = self.monthly('pet', pix_list, *self.ai_years).sum(axis=2)
+            d['AI'] = np.nanmean(p_b, axis=1) / np.nanmean(pet_b, axis=1)
+            changed = True
+        if 'SM_trend' not in d.columns:   ## 2026-12-17: TerraClimate soil moisture, GS mean, Sen % of mean / decade
+            ph = T.load_df(self.pheno_dff)[['gs_start_month', 'gs_end_month']].reindex(pix_list)
+            mon = np.arange(1, 13)[None, :]
+            s_, e_ = ph['gs_start_month'].values[:, None], ph['gs_end_month'].values[:, None]
+            in_win = np.where(s_ <= e_, (mon >= s_) & (mon <= e_), (mon >= s_) | (mon <= e_))
+            sm = self.gs_mean(self.monthly('soil', pix_list, 2000, 2024), in_win)
+            with warnings.catch_warnings():
+                warnings.simplefilter('ignore', category=RuntimeWarning)
+                d['SM_trend'] = self.sen(sm) * 10 / np.nanmean(sm, axis=1) * 100
+            changed = True
+        if 'burn_sev_high' not in d.columns and os.path.isfile(self.burn_sev_f):   ## 2026-12-17
+            arr = np.array(ToRaster().raster2array(self.burn_sev_f)[0], dtype=float)
+            arr[arr < 0] = np.nan
+            d['burn_sev_high'] = np.nan_to_num(arr[rr, cc])
+            changed = True
+        if 'beetle_frac' not in d.columns and os.path.isfile(self.beetle_dff):
+            d['beetle_frac'] = T.load_df(self.beetle_dff)['beetle_frac_max_2000_2024'].reindex(pix_list).fillna(0).values
+            changed = True
+        if d['elevation'].isna().all() and os.path.isfile(self.dem_f):
+            dem = np.array(ToRaster().raster2array(self.dem_f)[0], dtype=float)
+            dem[dem < -1000] = np.nan
+            d['elevation'] = dem[rr, cc]
+            changed = True
+        if changed:
+            T.save_df(d, self.drivers_dff)
+            print('driver cache updated')
+        return d
+
+    def monthly(self, var, pix_list, y0, y1):
+        ## pixel x year x month from the TerraClimate dic (first year = 2025 - months / 12, as decoupling_drivers)
+        spatial_dic = T.load_npy_dir(data_root + rf'TerraClimate\{var}\dic\\')
+        n = max(len(v) for v in list(spatial_dic.values())[:1000])
+        first_year = 2025 - n // 12
+        k0, nm = (y0 - first_year) * 12, (y1 - y0 + 1) * 12
+        if k0 < 0:
+            raise ValueError(f'{var}: dic starts {first_year}, {y0} needed')
+        out = np.full((len(pix_list), nm), np.nan, dtype=np.float32)
+        for i, pix in enumerate(pix_list):
+            if pix in spatial_dic and len(spatial_dic[pix]) == n:
+                out[i] = np.array(spatial_dic[pix], dtype=float)[k0:k0 + nm]
+        del spatial_dic
+        out[out < (-100 if var in ['tmax', 'tmin'] else 0)] = np.nan
+        print(var, y0, '-', y1, '| first year', first_year, '| pixels with data:',
+              int(np.isfinite(out).all(axis=1).sum()), 'of', len(pix_list))
+        return out.reshape(len(pix_list), y1 - y0 + 1, 12)
+
+    def gs_mean(self, arr, in_win):
+        v = np.where(in_win[:, None, :], arr, np.nan)
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore', category=RuntimeWarning)
+            return np.nanmean(v, axis=2)
+
+    def sen(self, Y):
+        ## Sen's slope per row (pixel x year), NaN if fewer than min_years valid years
+        Y = np.asarray(Y, dtype=np.float32)
+        i, j = np.triu_indices(Y.shape[1], 1)
+        out = np.full(len(Y), np.nan)
+        ok = np.isfinite(Y).sum(axis=1) >= self.min_years
+        for k in np.array_split(np.where(ok)[0], max(1, ok.sum() // 5000)):
+            S = (Y[k][:, j] - Y[k][:, i]) / (j - i)
+            with warnings.catch_warnings():
+                warnings.simplefilter('ignore', category=RuntimeWarning)
+                out[k] = np.nanmedian(S, axis=1)
+        return out
+
+    def drought_runs(self, S):
+        ## per pixel: number of runs >= 2 drought years, longest run (drought year = GS SPEI12 <= drought_thr)
+        n_ev = np.zeros(len(S), dtype=int)
+        max_d = np.zeros(len(S), dtype=int)
+        dry = S <= self.drought_thr
+        for k in range(len(S)):
+            run = 0
+            for x in list(dry[k]) + [False]:
+                if x:
+                    run += 1
+                else:
+                    if run >= 2:
+                        n_ev[k] += 1
+                    max_d[k] = max(max_d[k], run)
+                    run = 0
+        return n_ev, max_d
+
+
+class MODIS_Terra_attribution(MODIS_Terra_drivers):
+    def __init__(self):
+        super().__init__()
+        self.target = 'LAI_GS_trend_rel'
+        common = ['SPEI24_mean', 'SPEI48_trend', 'SPEI_best_trend', 'MYD_n_events', 'MYD_max_duration', 'VPD_trend', 'Tmax_trend',
+                  'P_trend', 'monsoon_frac', 'SWE_trend', 'burn_frac', 'fire_freq', 'years_since_fire',
+                  'LAI_init', 'elevation', 'AI']   ## 2026-12-16: + SPEI_best_trend, AI 2000-2024
+        self.feat_dic = {
+            'Forest': common + ['TRE_init', 'beetle_frac'],
+            'Grass perennial': common + ['PFG_init', 'AFG_init'],
+        }
+        self.labels = {
+            'SPEI24_mean': 'Mean SPEI24', 'SPEI48_trend': 'SPEI48 trend', 'SPEI_best_trend': 'Best-scale SPEI trend', 'MYD_n_events': 'Multi-year droughts (n)',
+            'MYD_max_duration': 'Max drought duration (yr)', 'VPD_trend': 'VPD trend', 'Tmax_trend': 'Tmax trend',
+            'P_trend': 'P trend', 'monsoon_frac': 'Monsoon P fraction', 'SWE_trend': 'Peak SWE trend',
+            'burn_frac': 'Burned fraction', 'fire_freq': 'Fire frequency', 'years_since_fire': 'Years since fire',
+            'beetle_frac': 'Beetle damage', 'TRE_init': 'Tree cover (2000-2004)', 'PFG_init': 'Perennial grass cover (2000-2004)',
+            'AFG_init': 'Annual grass cover (2000-2004)', 'LAI_init': 'LAI (2000-2004)', 'elevation': 'Elevation',
+            'AI': 'Aridity index (2000-2024)',
+        }
+        self.xgb_params = {
+            'Forest': dict(n_estimators=400, max_depth=3, learning_rate=0.03, min_child_weight=10),
+            'Grass perennial': dict(n_estimators=600, max_depth=5, learning_rate=0.05, min_child_weight=10),
+        }
+        self.n_fold = 5
+        self.seed = 0
+        self.colors = {'+': '#35978F', '-': '#8C510A'}
+        self.fs = 14
+        pass
+
+    def run(self):
+        MODIS_Terra_drivers.run(self)
+        df = T.load_df(self.drivers_dff)
+        rows = []
+        for g in self.groups:
+            rows.append(self.fit_group(df[df['group5'] == g], g))
+        skill = pd.DataFrame(rows)
+        skill.to_csv(self.outdir + 'attribution_skill.csv', index=False)
+        print(skill.round(3).to_string())
+        pass
+
+    def make_model(self, g):
+        import xgboost as xgb
+        return xgb.XGBRegressor(subsample=0.8, colsample_bytree=0.8, random_state=self.seed, n_jobs=-1,
+                                **self.xgb_params[g])
+
+    def wr2(self, y, yhat, w):
+        ybar = np.sum(w * y) / np.sum(w)
+        return 1 - np.sum(w * (y - yhat) ** 2) / np.sum(w * (y - ybar) ** 2)
+
+    def oof(self, g, X, y, w, splits):
+        pred = np.full(len(y), np.nan)
+        for tr, te in splits:
+            m = self.make_model(g)
+            m.fit(X[tr], y[tr], sample_weight=w[tr])
+            pred[te] = m.predict(X[te])
+        return pred
+
+    def fit_group(self, d, g):
+        from sklearn.model_selection import GroupKFold, KFold
+        import xgboost as xgb
+        feats = [f for f in self.feat_dic[g] if f in d.columns and d[f].notna().any()]
+        missing = [f for f in self.feat_dic[g] if f not in feats]
+        if missing:
+            print(g, '| drivers left out (not available yet):', missing)
+        d = d[np.isfinite(d[self.target])]
+        X = d[feats].values.astype(float)
+        y = d[self.target].values.astype(float)
+        w = d['area_weight'].values.astype(float)
+        blocks = (np.floor(d['lon'].values).astype(int) * 1000 + np.floor(d['lat'].values).astype(int))
+        print(f'[{g}] pixels {len(d)} | drivers {len(feats)} | 1-deg blocks {len(np.unique(blocks))}')
+        pred_b = self.oof(g, X, y, w, GroupKFold(n_splits=self.n_fold).split(X, y, blocks))
+        pred_r = self.oof(g, X, y, w, KFold(n_splits=self.n_fold, shuffle=True, random_state=self.seed).split(X))
+        model = self.make_model(g)
+        model.fit(X, y, sample_weight=w)
+        r2_train = self.wr2(y, model.predict(X), w)
+        sv = model.get_booster().predict(xgb.DMatrix(X, missing=np.nan), pred_contribs=True)[:, :-1]
+        S = pd.DataFrame(sv, index=d.index, columns=feats)
+        T.save_df(S, self.outdir + f'attribution_SHAP_{self.tag(g)}.df')
+        imp = np.average(np.abs(sv), axis=0, weights=w)
+        rows = []
+        for k, f in enumerate(feats):
+            ok = np.isfinite(X[:, k])
+            r = pd.Series(X[ok, k]).corr(pd.Series(sv[ok, k]), method='spearman')
+            rows.append({'driver': f, 'label': self.labels[f], 'mean_abs_SHAP_%': imp[k] / imp.sum() * 100,
+                         'direction': '+' if r >= 0 else '-', 'spearman_driver_SHAP': r,
+                         'driver_median': np.nanmedian(X[:, k]), 'n_valid': int(ok.sum())})
+        tab = pd.DataFrame(rows).sort_values('mean_abs_SHAP_%', ascending=False)
+        tab.to_csv(self.outdir + f'attribution_importance_{self.tag(g)}.csv', index=False)
+        print(tab.round(3).to_string())
+        r2_b, r2_r = self.wr2(y, pred_b, w), self.wr2(y, pred_r, w)
+        self.figure(g, tab, X, sv, feats, y, pred_b, w, r2_b, r2_r)
+        return {'group': g, 'n_pix': len(d), 'n_drivers': len(feats), 'R2_block_CV': r2_b, 'R2_random_CV': r2_r,
+                'R2_train': r2_train, 'drivers_missing': ';'.join(missing)}
+
+    def tag(self, g):
+        return g.replace(' ', '_')
+
+    def figure(self, g, tab, X, sv, feats, y, pred, w, r2_b, r2_r):
+        fs = self.fs
+        fig = plt.figure(figsize=(18, 10))
+        gsp = fig.add_gridspec(2, 4, width_ratios=[1.5, 1, 1, 1], wspace=0.45, hspace=0.45)
+        ## a importance
+        ax = fig.add_subplot(gsp[:, 0])
+        t = tab.iloc[::-1]
+        ax.barh(range(len(t)), t['mean_abs_SHAP_%'], color=[self.colors[s] for s in t['direction']])
+        ax.set_yticks(range(len(t)))
+        ax.set_yticklabels(t['label'], fontsize=fs)
+        ax.set_xlabel('Mean |SHAP| (%)', fontsize=fs)
+        ax.tick_params(axis='x', labelsize=fs)
+        for s in ['top', 'right']:
+            ax.spines[s].set_visible(False)
+        from matplotlib.patches import Patch
+        ax.legend([Patch(color=self.colors['+']), Patch(color=self.colors['-'])],
+                  ['higher value → higher LAI trend', 'higher value → lower LAI trend'],
+                  fontsize=fs - 2, frameon=False, loc='lower right')
+        ax.text(-0.75, 1.01, 'a', transform=ax.transAxes, fontsize=fs + 8, fontweight='bold')
+        ## b observed vs predicted (block CV)
+        ax = fig.add_subplot(gsp[0, 1])
+        lim = np.nanpercentile(np.r_[y, pred], [1, 99])
+        ax.scatter(pred, y, s=4, alpha=0.3, color='k', lw=0)
+        ax.plot(lim, lim, color='#8C510A', lw=1.5)
+        ax.set_xlim(lim)
+        ax.set_ylim(lim)
+        ax.set_xlabel('Predicted (%/yr)', fontsize=fs)
+        ax.set_ylabel('Observed (%/yr)', fontsize=fs)
+        ax.tick_params(labelsize=fs - 2)
+        ax.text(0.04, 0.96, f'block CV R² = {r2_b:.2f}\nrandom CV R² = {r2_r:.2f}\nn = {len(y)}',
+                transform=ax.transAxes, fontsize=fs - 2, va='top')
+        ax.text(-0.3, 1.04, 'b', transform=ax.transAxes, fontsize=fs + 8, fontweight='bold')
+        ## c-f dependence of the top 4
+        cells = [gsp[0, 2], gsp[0, 3], gsp[1, 1], gsp[1, 2]]
+        for k, (cell, f) in enumerate(zip(cells, tab['driver'].values[:4])):
+            ax = fig.add_subplot(cell)
+            j = feats.index(f)
+            x = X[:, j]
+            ok = np.isfinite(x)
+            lo, hi = np.nanpercentile(x[ok], [1, 99])
+            ax.scatter(x[ok], sv[ok, j], s=4, alpha=0.3, lw=0, color=self.colors[tab['direction'].values[k]])
+            ax.axhline(0, color='0.4', lw=0.8, ls='--')
+            if hi > lo:
+                ax.set_xlim(lo, hi)
+            ax.set_xlabel(self.labels[f], fontsize=fs)
+            ax.set_ylabel('SHAP (%/yr)', fontsize=fs)
+            ax.tick_params(labelsize=fs - 2)
+            ax.text(-0.3, 1.04, 'cdef'[k], transform=ax.transAxes, fontsize=fs + 8, fontweight='bold')
+        fig.suptitle(f'{g}, megadrought area: drivers of the GS LAI trend 2000-2024 (XGBoost)', fontsize=fs + 2)
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            plt.savefig(self.outdir + f'Fig_attribution_{self.tag(g)}.png', dpi=300, bbox_inches='tight')
+            plt.savefig(self.outdir + f'Fig_attribution_{self.tag(g)}.pdf', bbox_inches='tight')
+        plt.close()
+        print('saved', f'Fig_attribution_{self.tag(g)}')
+
+
+class MODIS_Terra_attribution_all(MODIS_Terra_attribution):
+    ## 2026-12-16: what explains the spatial divergence in vegetation responses to the megadrought?
+    ##   one pooled model over all megadrought pixels of the five vegetation groups (Forest, Shrub, Grass annual,
+    ##   Grass perennial, Savanna; pixels without a group left out), no initial LAI, no vegetation-type variable
+    ##   (vegetation structure = RAP cover 2000-2004 instead); own driver cache drivers_MODIS_Terra_all.df
+    ## predictor groups (2026-12-17, 8 groups; SPEI48 trend replaced by the best-scale SPEI trend):
+    ##   Drought characteristics    SPEI24_mean, SPEI_best_trend
+    ##   Drought persistence        MYD_n_events, MYD_max_duration
+    ##   Atmospheric demand         VPD_trend, Tmax_trend
+    ##   Water availability         P_trend, SWE_trend (UA peak SWE, WY2000-2023, mm / decade); SM_trend (TerraClimate
+    ##                              soil moisture, GS mean, % of mean / decade) still added to the cache, not used for now
+    ##   Precipitation seasonality  monsoon_frac (Jul-Sep share of annual P)
+    ##   Disturbance                burn_frac, fire_freq, burn_sev_high (MTBS high-severity burned fraction)
+    ##   Vegetation structure       TRE_init, SHR_init, AFG_init, PFG_init
+    ##   Background environment     AI (2000-2024), elevation
+    ## output (besides the files of fit_group with group 'All vegetation'):
+    ##   attribution_category_All_vegetation.csv   mean |SHAP| share (%) per predictor group, all pixels and per
+    ##                                            vegetation group (area-weighted, pixels of that group)
+    ##   Fig_attribution_category_All_vegetation.png / .pdf   a all pixels, b per vegetation group (100% bars)
+    def __init__(self):
+        super().__init__()
+        self.groups = ['Forest', 'Shrub', 'Grass annual', 'Grass perennial', 'Savanna']
+        self.drivers_dff = self.outdir + 'drivers_MODIS_Terra_all.df'
+        self.name = 'All vegetation'
+        self.cat_dic = {
+            'Drought characteristics': ['SPEI24_mean', 'SPEI_best_trend'],
+            'Drought persistence': ['MYD_n_events', 'MYD_max_duration'],
+            'Atmospheric demand': ['VPD_trend', 'Tmax_trend'],
+            'Water availability': ['P_trend', 'SWE_trend'],   ## 2026-12-17: + peak SWE trend (UA SWE, WY2000-2023); SM_trend left out for now
+            'Precipitation seasonality': ['monsoon_frac'],
+            'Disturbance': ['burn_frac', 'fire_freq', 'burn_sev_high'],
+            'Vegetation structure': ['TRE_init', 'SHR_init', 'AFG_init', 'PFG_init'],
+            'Background environment': ['AI', 'elevation'],
+        }
+        self.cat_colors = {'Drought characteristics': '#8C510A', 'Drought persistence': '#BF812D',
+                           'Atmospheric demand': '#D6604D', 'Water availability': '#4393C3',
+                           'Precipitation seasonality': '#80CDC1', 'Disturbance': '#4D4D4D',
+                           'Vegetation structure': '#5AAE61', 'Background environment': '#B8A9C9'}
+        self.dark_cats = ['Drought characteristics', 'Disturbance', 'Vegetation structure', 'Water availability']
+        self.feat_dic[self.name] = sum(self.cat_dic.values(), [])
+        self.labels.update({'SHR_init': 'Shrub cover (2000-2004)', 'monsoon_frac': 'Monsoon rainfall fraction',
+                            'SM_trend': 'Soil moisture trend', 'burn_sev_high': 'High-severity burned fraction'})
+        self.xgb_params[self.name] = dict(n_estimators=600, max_depth=6, learning_rate=0.05, min_child_weight=10)
+        pass
+
+    def run(self):
+        MODIS_Terra_drivers.run(self)
+        df = T.load_df(self.drivers_dff)
+        res = self.fit_group(df, self.name)
+        pd.DataFrame([res]).to_csv(self.outdir + f'attribution_skill_{self.tag(self.name)}.csv', index=False)
+        print(pd.DataFrame([res]).round(3).to_string())
+        self.category(df)
+        pass
+
+    def category(self, df):
+        S = T.load_df(self.outdir + f'attribution_SHAP_{self.tag(self.name)}.df')
+        d = df.reindex(S.index)
+        A = S.abs()
+        rows = []
+        for name, m in [('All', np.ones(len(d), bool))] + [(g, (d['group5'] == g).values) for g in self.groups]:
+            w = d['area_weight'].values[m]
+            imp = {c: np.average(A[[f for f in fs if f in A.columns]].values[m].sum(axis=1), weights=w)
+                   for c, fs in self.cat_dic.items()}
+            tot = sum(imp.values())
+            rows.append({'set': name, 'n_pix': int(m.sum()), **{c: v / tot * 100 for c, v in imp.items()}})
+        tab = pd.DataFrame(rows)
+        tab.to_csv(self.outdir + f'attribution_category_{self.tag(self.name)}.csv', index=False)
+        print(tab.round(1).to_string())
+        fs = self.fs + 4
+        cats = list(self.cat_dic)
+        fig, axs = plt.subplots(1, 2, figsize=(18, 6.5), gridspec_kw={'width_ratios': [1, 1.6], 'wspace': 0.6})
+        ax = axs[0]
+        v = tab.iloc[0][cats].values.astype(float)
+        o = np.argsort(v)
+        ax.barh(range(len(cats)), v[o], color=[self.cat_colors[cats[k]] for k in o])
+        ax.set_yticks(range(len(cats)))
+        ax.set_yticklabels([cats[k] for k in o], fontsize=fs)
+        for i, k in enumerate(o):
+            ax.text(v[k] + 0.5, i, f'{v[k]:.0f}', va='center', fontsize=fs - 2)
+        ax.set_xlabel('Share of mean |SHAP| (%)', fontsize=fs)
+        ax.tick_params(axis='x', labelsize=fs - 2)
+        ax.text(-0.75, 1.02, 'a', transform=ax.transAxes, fontsize=fs + 6, fontweight='bold')
+        ax = axs[1]
+        sub = tab.iloc[1:].reset_index(drop=True)
+        left = np.zeros(len(sub))
+        for c in cats:
+            x = sub[c].values
+            ax.barh(range(len(sub)), x, left=left, color=self.cat_colors[c], label=c, edgecolor='white', lw=0.8)
+            for i in range(len(sub)):
+                if x[i] >= 8:
+                    ax.text(left[i] + x[i] / 2, i, f'{x[i]:.0f}', ha='center', va='center', fontsize=fs - 4,
+                            color='white' if c in self.dark_cats else 'k')
+            left += x
+        ax.set_yticks(range(len(sub)))
+        ax.set_yticklabels(sub['set'], fontsize=fs)
+        ax.invert_yaxis()
+        ax.set_xlim(0, 100)
+        ax.set_xlabel('Share of mean |SHAP| (%)', fontsize=fs)
+        ax.tick_params(axis='x', labelsize=fs - 2)
+        ax.legend(fontsize=fs - 4, frameon=False, ncol=3, loc='upper center', bbox_to_anchor=(0.45, -0.18))
+        ax.text(-0.42, 1.02, 'b', transform=ax.transAxes, fontsize=fs + 6, fontweight='bold')
+        for a in axs:
+            for sp in ['top', 'right']:
+                a.spines[sp].set_visible(False)
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            plt.savefig(self.outdir + f'Fig_attribution_category_{self.tag(self.name)}.png', dpi=300, bbox_inches='tight')
+            plt.savefig(self.outdir + f'Fig_attribution_category_{self.tag(self.name)}.pdf', bbox_inches='tight')
+        plt.close()
+        print('saved', f'Fig_attribution_category_{self.tag(self.name)}')
+
+
+def main():
+    Elevation_download().run()
+    MTBS_severity_download().run()   ## 2026-12-17
+    # MODIS_Terra_attribution().run()   ## (done) 2026-12-16: Forest and Grass perennial models
+    MODIS_Terra_attribution_all().run()   ## 2026-12-16: pooled model, all vegetation groups
+    pass
+
+
+if __name__ == '__main__':
+    main()

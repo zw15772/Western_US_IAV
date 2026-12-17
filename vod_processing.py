@@ -748,6 +748,112 @@ class VOD_L_analysis(VOD_analysis):
             plt.close()
 
 
+class LPDR_regional:
+    ## 2026-12-17: LPDR v3 VOD (AMSR-E / AMSR2, PM 1:30, monthly, EASE-Grid EPSG:3410 25 km, 2003-2010 + 2013-2022)
+    ##   over the megadrought region, to check whether the 2020-2024 drop of LHSIF is real (VOD: microwave,
+    ##   independent of SIF and MODIS)
+    ## method (as Figure 1): megadrought pixels (mean SPEI24 2000-2024 < -0.5); each 0.05 deg pixel takes its 25 km
+    ##   cell; GS mean over the pixel's MODIS main-season months (half rule); relative change = value / pixel's
+    ##   2003-2022 mean - 1 (%); area-weighted regional mean; dic values in the order of the sorted tif names
+    ## compare: MODIS LAI, LHSIF, VODCA (Figure 1 caches) and LPDR re-referenced to their own 2003-2019 mean;
+    ##   mean departure 2020-2022 / 2020-2024, Sen slope + MK p 2003-2019, r with LHSIF 2003-2019
+    ## output: {R2}\04_water_carbon\LPDR\ LPDR_GS_regional_megadrought.csv, SIF_check_LPDR_series.csv,
+    ##   SIF_check_LPDR.csv (figure: MODIS_Terra_slides.fig_sif_check_lpdr)
+    def __init__(self):
+        self.lpdr_dir = data_root + rf'LPDR_v3_monthly_VOD_PM130\\'
+        self.md_dir = this_root + rf'Result2\01_drought\MODIS_Terra_megadrought\\'
+        self.gs_dir = this_root + rf'Result2\02_vegetation\MODIS_Terra_GS\\'
+        self.outdir = this_root + rf'Result2\04_water_carbon\LPDR\\'
+        T.mk_dir(self.outdir, force=True)
+        self.y_first, self.y_last = 2003, 2022
+        self.years = np.arange(1982, 2025)
+
+    def run(self):
+        lp = self.regional()
+        self.compare(lp)
+
+    def regional(self):
+        outf = self.outdir + 'LPDR_GS_regional_megadrought.csv'
+        if os.path.isfile(outf):
+            return pd.read_csv(outf, index_col=0)['LPDR']
+        from osgeo import gdal
+        from MODIS_Terra_GS_extraction import MODIS_Terra_GS_extraction
+        d = T.load_df(self.md_dir + 'megadrought_SPEI24.df')
+        d = d[d['megadrought']]
+        E = MODIS_Terra_GS_extraction()
+        E.year_list = list(self.years)
+        gs = T.load_df(self.gs_dir + 'growing_season_MODIS_Terra.df').loc[d.index]
+        window_dic = E.monthly_window(gs)
+        tif_dir = self.lpdr_dir + 'extract_tif\\'
+        months = sorted(f.split('.')[0] for f in os.listdir(tif_dir) if f.endswith('.tif'))
+        ds = gdal.Open(tif_dir + months[0] + '.tif')
+        gt, nrow, ncol = ds.GetGeoTransform(), ds.RasterYSize, ds.RasterXSize
+        ds = None
+        idx = {m: i for i, m in enumerate(months)}
+        need = [f'{y}{m:02d}' for y in range(self.y_first, self.y_last + 1) for m in range(1, 13)]
+        sel = np.array([idx.get(m, -1) for m in need])
+        print('LPDR | months in dic:', len(months), f'({months[0]} .. {months[-1]})', '| missing, left NaN:',
+              int(np.sum(sel < 0)))
+        ## lon / lat -> EASE-Grid v1 (EPSG:3410, cylindrical equal-area, sphere R = 6371228 m, true scale at 30 deg);
+        ##   written out because pyproj and GDAL ship different PROJ databases here (CRSError); same numbers as pyproj
+        R, c30 = 6371228.0, np.cos(np.radians(30))
+        x = R * np.radians(d['lon'].values) * c30
+        y = R * np.sin(np.radians(d['lat'].values)) / c30
+        rr = np.floor((y - gt[3]) / gt[5]).astype(int)
+        cc = np.floor((x - gt[0]) / gt[1]).astype(int)
+        ok = (rr >= 0) & (rr < nrow) & (cc >= 0) & (cc < ncol)
+        lp_dic = T.load_npy_dir(self.lpdr_dir + 'dic\\')
+        cell = {}
+        for key in set(zip(rr[ok], cc[ok])):
+            v = lp_dic.get((int(key[0]), int(key[1])))
+            if v is None or len(v) != len(months):
+                continue
+            v = np.array(v, dtype=float)
+            v = np.where(sel >= 0, v[np.maximum(sel, 0)], np.nan)
+            v[(v <= 0) | (v > 5) | ~np.isfinite(v)] = np.nan
+            cell[key] = v
+        del lp_dic
+        arr = np.full((len(d), len(need)), np.nan, dtype=np.float32)
+        for i in np.where(ok)[0]:
+            v = cell.get((rr[i], cc[i]))
+            if v is not None:
+                arr[i] = v
+        print('LPDR | 25 km cells used:', len(cell), '| pixels inside the grid:', int(ok.sum()), 'of', len(d))
+        v = E.window_mean(arr, window_dic, d.index, self.y_first)
+        v[:, (self.years < self.y_first) | (self.years > self.y_last)] = np.nan
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            rel = (v / np.nanmean(v, axis=1)[:, None] - 1) * 100
+        w = d['area_weight'].values
+        okv = np.isfinite(rel)
+        reg = np.sum(np.where(okv, rel, 0) * w[:, None], axis=0) / np.sum(okv * w[:, None], axis=0)
+        lp = pd.Series(reg, index=self.years, name='LPDR')
+        lp[(lp.index >= 2011) & (lp.index <= 2012)] = np.nan   ## AMSR-E / AMSR2 gap
+        lp.to_frame().to_csv(outf)
+        return lp
+
+    def compare(self, lp):
+        from scipy import stats
+        lai = pd.read_csv(self.md_dir + 'LAI_GS_1982_2024_regional_4datasets_megadrought.csv', index_col=0)
+        sv = pd.read_csv(self.md_dir + 'SIF_VOD_GS_1982_2024_regional_megadrought.csv', index_col=0)
+        ser = pd.DataFrame({'MODIS LAI': lai['MODIS'], 'LHSIF': sv['SIF'], 'VODCA VOD': sv['VOD'],
+                            'LPDR VOD': lp}).reindex(self.years).loc[2000:2024]
+        ser = ser - ser.loc[2003:2019].mean()   ## each series re-referenced to its own 2003-2019 mean
+        ser.to_csv(self.outdir + 'SIF_check_LPDR_series.csv')
+        r = ser.loc[2003:2019].corr()
+        rows = []
+        for c in ser:
+            yy = ser.loc[2003:2019, c].dropna()
+            x = yy.index.values.astype(float)
+            rows.append([c, ser.loc[2020:2022, c].mean(), ser.loc[2020:2024, c].mean(),
+                         stats.theilslopes(yy.values, x)[0], stats.kendalltau(x, yy.values).pvalue, r.loc[c, 'LHSIF']])
+        tab = pd.DataFrame(rows, columns=['series', 'mean_2020_2022', 'mean_2020_2024', 'sen_2003_2019',
+                                          'p_2003_2019', 'r_with_LHSIF_2003_2019'])
+        tab.to_csv(self.outdir + 'SIF_check_LPDR.csv', index=False)
+        print(ser.round(2).to_string())
+        print(tab.round(3).to_string())
+
+
 def main():
     # VODCA_download().run(download=False)   ## 1: list the files and sizes only
     # VODCA_download().run(download=True)  ## 2: download CXKu and L (resumable)
@@ -758,7 +864,8 @@ def main():
     # VOD_L_monthly().run()                  ## 6: L monthly tifs (dekads -> months) (done)
     # VOD_L_monthly().tif_to_dic()           ## 7: L dic (done)
     # VOD_L_analysis().run()                 ## 8: L trends, figures, comparison with CXKu (done)
-    VOD_L_analysis().fig_ts_both()           ## 9: CXKu and L time series in one panel (2026-11-25)
+    # VOD_L_analysis().fig_ts_both()           ## 9: CXKu and L time series in one panel (2026-11-25) (done)
+    LPDR_regional().run()                    ## 10: LPDR VOD over the megadrought region, check of the 2020-2024 LHSIF drop (2026-12-17)
 
 
 if __name__ == '__main__':

@@ -54,8 +54,9 @@ class MODIS_Terra_slides(Slide_figure):
         # self.bivariate_bestscale_SPEI_LAI()   ## (done) 2026-12-16: 'Weak change', a map + b LAI response per SPEI trend class, SPEI class bars -> SI
         # self.bivariate_severity_SPEItrend()   ## (done) 2026-12-16: megadrought severity x best-scale SPEI trend
         # self.severity_SPEItrend_LAI_response()   ## (done) 2026-12-16: greening / browning fraction per severity x SPEI trend
-        self.lai_spei_overview()   ## 2026-12-17: Figure 2 (+ paper PDF Fig2_LAI_SPEI_overview.pdf); a severity, b SPEI trend, c LAI trend maps + d/e greening / browning matrices
-        self.time_series_long()   ## 2026-12-17: Figure 1, megadrought pixels only, + SIF / VOD row
+        # self.lai_spei_overview()   ## (done) 2026-12-17: Figure 2 (+ paper PDF Fig2_LAI_SPEI_overview.pdf); a severity, b SPEI trend, c LAI trend maps + d/e greening / browning matrices
+        self.time_series_long()   ## 2026-12-17: Figure 1, megadrought pixels only, + SIF / VOD row (cached, redraws the p labels)
+        self.fig_sif_check_lpdr()   ## 2026-12-17 (SI): LPDR VOD check of the LHSIF drop; run VOD_processing.LPDR_regional first
         pass
 
     def time_series(self):
@@ -866,6 +867,12 @@ class MODIS_Terra_slides(Slide_figure):
             plt.close()
         print('saved Slide_MODIS_time_series_long')
 
+    def p_text(self, p):
+        ## 2026-12-17: p values with two decimals everywhere in this file (p<0.01 below that)
+        if not np.isfinite(p):
+            return 'p=n.a.'
+        return 'p<0.01' if p < 0.01 else f'p={p:.2f}'
+
     def dataset_trend_bars(self, ax, tr, ylab):
         ## bars of the trend 2000-end per dataset (colour of its line), p value above / below each bar
         xx = np.arange(len(tr))
@@ -875,7 +882,7 @@ class MODIS_Terra_slides(Slide_figure):
         for k, r in tr.iterrows():
             v = r['sen_slope_pct_per_yr']
             ax.text(k, v + (0.05 * span if v >= 0 else -0.05 * span), self.p_text(r['p_MK']) + self.star(r['p_MK']),
-                    ha='center', va='bottom' if v >= 0 else 'top', fontsize=self.map_fs - 3, color='#444444')
+                    ha='center', va='bottom' if v >= 0 else 'top', fontsize=self.map_fs - 4, color='#444444')
         ax.axhline(0, color='k', lw=1)
         ax.set_xticks(xx)
         ax.set_xticklabels([f"{n}\n{p}" for n, p in zip(tr['dataset'], tr['period'])], fontsize=self.map_fs - 5)
@@ -999,6 +1006,40 @@ class MODIS_Terra_slides(Slide_figure):
         out['MODIS'] = self.lai_series(d, tag)['All'].reindex(years)
         out.to_csv(outf)
         return out
+
+    def fig_sif_check_lpdr(self):
+        ## 2026-12-17 (SI): is the 2020-2024 LHSIF drop real? series from VOD_processing.LPDR_regional (MODIS LAI,
+        ##   LHSIF, VODCA, LPDR VOD; megadrought region, GS, departure from each series' 2003-2019 mean, %) + SPEI24
+        ## output: Fig_SI_SIF_check_LPDR.png / .pdf
+        lp_dir = this_root + rf'Result2\04_water_carbon\LPDR\\'
+        ser = pd.read_csv(lp_dir + 'SIF_check_LPDR_series.csv', index_col=0)
+        sp = self.spei_series(None, '_megadrought').loc[2000:2024]   ## cached by time_series_long
+        cols = {'MODIS LAI': self.lai_colors['MODIS'], 'LHSIF': self.lai_colors['SIF'],
+                'VODCA VOD': self.lai_colors['VOD'], 'LPDR VOD': '#1B9E77'}
+        with plt.rc_context(self.font):
+            fig, axs = plt.subplots(2, 1, figsize=(self.figsize[0] * 0.75, self.figsize[1] * 1.1), sharex=True,
+                                    gridspec_kw={'height_ratios': [2.2, 1], 'hspace': 0.12})
+            ax = axs[0]
+            ax.axhline(0, color='grey', lw=0.8)
+            ax.axvspan(2019.5, 2024.5, color='#EEEEEE', zorder=0)
+            for c in ser:
+                ax.plot(ser.index, ser[c], color=cols[c], lw=2.4, marker='o', ms=3.5, label=c)
+            ax.set_ylabel('Departure from\n2003-2019 mean (%)', fontsize=self.map_fs + 1)
+            ax.legend(frameon=False, ncol=2, fontsize=self.map_fs - 2)
+            ax.spines[['top', 'right']].set_visible(False)
+            ax.text(-0.08, 1.02, 'a', transform=ax.transAxes, fontsize=self.map_fs + 6, fontweight='bold')
+            ax = axs[1]
+            ax.axhline(0, color='grey', lw=0.8)
+            ax.axvspan(2019.5, 2024.5, color='#EEEEEE', zorder=0)
+            ax.plot(sp.index, sp['SPEI24'], color=self.scale_colors[24], lw=2.4)
+            ax.set_ylabel('SPEI24', fontsize=self.map_fs + 1)
+            ax.spines[['top', 'right']].set_visible(False)
+            ax.text(-0.08, 1.02, 'b', transform=ax.transAxes, fontsize=self.map_fs + 6, fontweight='bold')
+            ax.set_xlim(1999.5, 2024.5)
+            plt.savefig(self.outdir + 'Fig_SI_SIF_check_LPDR.png', dpi=300, bbox_inches='tight')
+            plt.savefig(self.outdir + 'Fig_SI_SIF_check_LPDR.pdf', bbox_inches='tight')
+            plt.savefig(this_root + rf'coworkplayground\figures\FigS_SIF_check_LPDR.pdf', bbox_inches='tight')   ## paper SI
+            plt.close()
 
     def lai_trend_table(self, lai, names=None, outname='Slide_MODIS_LAI_trend_4datasets.csv'):
         ## Sen's slope (% / yr) and MK p of the regional relative change, 2000 to the last year of each dataset
