@@ -162,6 +162,7 @@ class MODIS_Terra_drivers():
         self.bestscale_dff = this_root + rf'Result2\01_drought\MODIS_Terra_megadrought\bestscale_SPEI_trend.df'
         self.dem_f = data_root + rf'DEM\elevation_GMTED2010_005deg.tif'
         self.swe_dir = data_root + rf'UA_SWE\peak\\'
+        self.swe_dic_dir = data_root + rf'UA_SWE\dic\\'   ## 2026-12-18: monthly max SWE, Jan 1999 - Dec 2024 (312)
         self.burn_sev_f = data_root + rf'MTBS_severity\high_severity_frac_2000_2024.tif'   ## 2026-12-17
         self.outdir = this_root + rf'Result2\04_attribution\MODIS_Terra\\'
         T.mk_dir(self.outdir, force=True)
@@ -275,6 +276,38 @@ class MODIS_Terra_drivers():
                 changed = True
             else:
                 print(f'UA SWE peak: {n_ok} of {len(fs)} water years -> SWE_trend left out (rerun UA_SWE_processing.py)')
+        if 'SWE_pre_trend' not in d.columns and os.path.isdir(self.swe_dic_dir):
+            ## 2026-12-18: pre-season peak SWE = max of the monthly max SWE over the 12 months before the pixel's GS
+            ##   start month of year y, GS months excluded (e.g. GS May-Oct -> Nov y-1 ... Apr y); Sen's slope 2000-2024
+            ##   (mm / decade); WY2024 not released -> 2024 NaN; no snow at all -> 0
+            ph = T.load_df(self.pheno_dff)[['gs_start_month', 'gs_end_month']].reindex(pix_list)
+            s_ = ph['gs_start_month'].values
+            e_ = ph['gs_end_month'].values
+            swe_dic = T.load_npy_dir(self.swe_dic_dir)
+            Y = np.full((len(pix_list), len(self.years)), np.nan, dtype=np.float32)
+            for i, pix in enumerate(pix_list):
+                v = swe_dic.get(pix)
+                if v is None or not np.isfinite(s_[i]):
+                    continue
+                v = np.array(v, dtype=float)
+                si, ei = int(s_[i]), int(e_[i])
+                for j, y in enumerate(self.years):
+                    k_end = (y - 1999) * 12 + si - 2   ## month before the GS start
+                    ks = np.arange(k_end - 11, k_end + 1)
+                    mon = ks % 12 + 1
+                    in_gs = (mon >= si) & (mon <= ei) if si <= ei else (mon >= si) | (mon <= ei)
+                    ks = ks[~in_gs & (ks >= 0) & (ks < len(v))]
+                    x = v[ks]
+                    if len(x) and np.isfinite(x).all():
+                        Y[i, j] = np.max(x)
+            del swe_dic
+            Y[Y < 0] = np.nan
+            trend = self.sen(Y) * 10
+            with warnings.catch_warnings():
+                warnings.simplefilter('ignore', category=RuntimeWarning)
+                d['SWE_pre_trend'] = np.where(np.nanmax(Y, axis=1) > 0, trend, 0)
+            print('pre-season peak SWE: pixels with a trend', int(np.isfinite(d['SWE_pre_trend']).sum()), 'of', len(d))
+            changed = True
         if 'SPEI_best_trend' not in d.columns:   ## 2026-12-16
             d['SPEI_best_trend'] = T.load_df(self.bestscale_dff)['spei_trend'].reindex(pix_list).values
             changed = True
@@ -288,11 +321,14 @@ class MODIS_Terra_drivers():
             mon = np.arange(1, 13)[None, :]
             s_, e_ = ph['gs_start_month'].values[:, None], ph['gs_end_month'].values[:, None]
             in_win = np.where(s_ <= e_, (mon >= s_) & (mon <= e_), (mon >= s_) | (mon <= e_))
-            sm = self.gs_mean(self.monthly('soil', pix_list, 2000, 2024), in_win)
-            with warnings.catch_warnings():
-                warnings.simplefilter('ignore', category=RuntimeWarning)
-                d['SM_trend'] = self.sen(sm) * 10 / np.nanmean(sm, axis=1) * 100
-            changed = True
+            try:   ## 2026-12-18: SM_trend is not in the models; skip it when the soil dic does not cover 2000-2024
+                sm = self.gs_mean(self.monthly('soil', pix_list, 2000, 2024), in_win)
+                with warnings.catch_warnings():
+                    warnings.simplefilter('ignore', category=RuntimeWarning)
+                    d['SM_trend'] = self.sen(sm) * 10 / np.nanmean(sm, axis=1) * 100
+                changed = True
+            except ValueError as e:
+                print('SM_trend left out:', e)
         if 'burn_sev_high' not in d.columns and os.path.isfile(self.burn_sev_f):   ## 2026-12-17
             arr = np.array(ToRaster().raster2array(self.burn_sev_f)[0], dtype=float)
             arr[arr < 0] = np.nan
@@ -529,11 +565,15 @@ class MODIS_Terra_attribution_all(MODIS_Terra_attribution):
     ## predictor groups (2026-12-17, 8 groups; SPEI48 trend replaced by the best-scale SPEI trend):
     ##   Drought characteristics    SPEI24_mean, SPEI_best_trend
     ##   Drought persistence        MYD_n_events, MYD_max_duration
-    ##   Atmospheric demand         VPD_trend, Tmax_trend
+    ##   Atmospheric demand         VPD_trend (Tmax_trend removed, collinear)
     ##   Water availability         P_trend, SWE_trend (UA peak SWE, WY2000-2023, mm / decade); SM_trend (TerraClimate
     ##                              soil moisture, GS mean, % of mean / decade) still added to the cache, not used for now
     ##   Precipitation seasonality  monsoon_frac (Jul-Sep share of annual P)
-    ##   Disturbance                burn_frac, fire_freq, burn_sev_high (MTBS high-severity burned fraction)
+    ##   Disturbance                burn_frac, burn_sev_high (MTBS high-severity burned fraction; fire_freq removed,
+    ##                              collinear); burn_sev_high replaced by burn_sev_share (high-severity share of the
+    ##                              burned area) when |Spearman| with burn_frac > 0.7 among burned pixels
+    ## collinearity: VIF and Spearman of the drivers used -> attribution_VIF_All_vegetation.csv,
+    ##   attribution_corr_All_vegetation.csv
     ##   Vegetation structure       TRE_init, SHR_init, AFG_init, PFG_init
     ##   Background environment     AI (2000-2024), elevation
     ## output (besides the files of fit_group with group 'All vegetation'):
@@ -548,10 +588,10 @@ class MODIS_Terra_attribution_all(MODIS_Terra_attribution):
         self.cat_dic = {
             'Drought characteristics': ['SPEI24_mean', 'SPEI_best_trend'],
             'Drought persistence': ['MYD_n_events', 'MYD_max_duration'],
-            'Atmospheric demand': ['VPD_trend', 'Tmax_trend'],
-            'Water availability': ['P_trend', 'SWE_trend'],   ## 2026-12-17: + peak SWE trend (UA SWE, WY2000-2023); SM_trend left out for now
+            'Atmospheric demand': ['VPD_trend'],   ## 2026-12-17: Tmax_trend out (Spearman 0.89 with VPD_trend, VIF 8.3)
+            'Water availability': ['P_trend', 'SWE_pre_trend'],   ## 2026-12-18: pre-season peak SWE (per-pixel window) replaces the Dec-May peak;   ## 2026-12-17: + peak SWE trend (UA SWE, WY2000-2023); SM_trend left out for now
             'Precipitation seasonality': ['monsoon_frac'],
-            'Disturbance': ['burn_frac', 'fire_freq', 'burn_sev_high'],
+            'Disturbance': ['burn_frac', 'burn_sev_high'],   ## 2026-12-17: fire_freq out (Spearman 0.91 with burn_frac)
             'Vegetation structure': ['TRE_init', 'SHR_init', 'AFG_init', 'PFG_init'],
             'Background environment': ['AI', 'elevation'],
         }
@@ -562,18 +602,50 @@ class MODIS_Terra_attribution_all(MODIS_Terra_attribution):
         self.dark_cats = ['Drought characteristics', 'Disturbance', 'Vegetation structure', 'Water availability']
         self.feat_dic[self.name] = sum(self.cat_dic.values(), [])
         self.labels.update({'SHR_init': 'Shrub cover (2000-2004)', 'monsoon_frac': 'Monsoon rainfall fraction',
-                            'SM_trend': 'Soil moisture trend', 'burn_sev_high': 'High-severity burned fraction'})
+                            'SM_trend': 'Soil moisture trend', 'burn_sev_high': 'High-severity burned fraction',
+                            'burn_sev_share': 'High-severity share of burned area',
+                            'SWE_pre_trend': 'Pre-season peak SWE trend'})
         self.xgb_params[self.name] = dict(n_estimators=600, max_depth=6, learning_rate=0.05, min_child_weight=10)
         pass
 
     def run(self):
         MODIS_Terra_drivers.run(self)
         df = T.load_df(self.drivers_dff)
+        self.check_severity(df)
+        self.collinearity(df)
         res = self.fit_group(df, self.name)
         pd.DataFrame([res]).to_csv(self.outdir + f'attribution_skill_{self.tag(self.name)}.csv', index=False)
         print(pd.DataFrame([res]).round(3).to_string())
         self.category(df)
         pass
+
+    def check_severity(self, df):
+        ## 2026-12-17: if the high-severity fraction mostly repeats the burned fraction, use the high-severity share of
+        ##   the burned area instead (0 where nothing burned)
+        if 'burn_sev_high' not in df.columns:
+            return
+        b = df['burn_frac'] > 0   ## burned pixels only: zeros everywhere else would inflate the rank correlation
+        r = df.loc[b, 'burn_sev_high'].corr(df.loc[b, 'burn_frac'], method='spearman')
+        print(f'Spearman burn_sev_high vs burn_frac (burned pixels, n = {int(b.sum())}): {r:.2f}')
+        if abs(r) > 0.7:
+            df['burn_sev_share'] = np.where(df['burn_frac'] > 0,
+                                            np.clip(df['burn_sev_high'] / df['burn_frac'].where(df['burn_frac'] > 0), 0, 1), 0)
+            fs = self.cat_dic['Disturbance']
+            self.cat_dic['Disturbance'] = ['burn_sev_share' if x == 'burn_sev_high' else x for x in fs]
+            self.feat_dic[self.name] = sum(self.cat_dic.values(), [])
+            print('-> burn_sev_high replaced by burn_sev_share; Spearman with burn_frac (burned pixels):',
+                  round(df.loc[b, 'burn_sev_share'].corr(df.loc[b, 'burn_frac'], method='spearman'), 2))
+
+    def collinearity(self, df):
+        ## 2026-12-17: VIF (inverse of the correlation matrix of the standardised drivers) and Spearman matrix
+        feats = [f for f in self.feat_dic[self.name] if f in df.columns]
+        X = df[feats].dropna()
+        C = np.corrcoef(((X - X.mean()) / X.std()).values.T)
+        vif = pd.Series(np.diag(np.linalg.inv(C)), index=feats).sort_values(ascending=False)
+        vif.rename('VIF').to_csv(self.outdir + f'attribution_VIF_{self.tag(self.name)}.csv')
+        X.corr(method='spearman').to_csv(self.outdir + f'attribution_corr_{self.tag(self.name)}.csv')
+        print('VIF (n = %d):' % len(X))
+        print(vif.round(2).to_string())
 
     def category(self, df):
         S = T.load_df(self.outdir + f'attribution_SHAP_{self.tag(self.name)}.df')
@@ -633,11 +705,105 @@ class MODIS_Terra_attribution_all(MODIS_Terra_attribution):
         print('saved', f'Fig_attribution_category_{self.tag(self.name)}')
 
 
+class MODIS_Terra_attribution_by_group(MODIS_Terra_attribution_all):
+    ## 2026-12-18: one model per vegetation group (Forest, Shrub, Grass annual, Grass perennial, Savanna), the same 16
+    ##   predictors and 8 predictor groups as the pooled model (MODIS_Terra_attribution_all), same target, area
+    ##   weights, 1 deg block CV + random CV, SHAP (pred_contribs)
+    ## relative importance (%) = a predictor's area-weighted mean |SHAP| / sum over all predictors x 100, within each
+    ##   group's model (each column sums to 100); sign = Spearman of
+    ##   driver vs its SHAP (+: higher driver, stronger greening)
+    ## output (files of fit_group carry the prefix by_group_): attribution_skill_by_group.csv,
+    ##   attribution_importance_by_group.csv (long table), Fig_attribution_heatmap_by_group.png / .pdf
+    ##   (rows: predictors ordered by predictor group, columns: vegetation groups with n and block-CV R2; cell = share
+    ##   with its sign; left strip = predictor group colour)
+    def __init__(self):
+        super().__init__()
+        for g in self.groups:
+            self.feat_dic[g] = self.feat_dic[self.name]
+            small = g == 'Forest'   ## ~3000 pixels: shallower trees
+            self.xgb_params[g] = dict(n_estimators=400, max_depth=3, learning_rate=0.03, min_child_weight=10) if small \
+                else dict(n_estimators=600, max_depth=5, learning_rate=0.05, min_child_weight=10)
+        pass
+
+    def tag(self, g):
+        return g.replace(' ', '_') if g == self.name else 'by_group_' + g.replace(' ', '_')
+
+    def run(self):
+        MODIS_Terra_drivers.run(self)
+        df = T.load_df(self.drivers_dff)
+        self.check_severity(df)   ## same predictor set as the pooled model
+        rows, imps = [], []
+        for g in self.groups:
+            rows.append(self.fit_group(df[df['group5'] == g], g))
+            t = pd.read_csv(self.outdir + f'attribution_importance_{self.tag(g)}.csv')
+            t.insert(0, 'group', g)
+            imps.append(t)
+        skill = pd.DataFrame(rows)
+        skill.to_csv(self.outdir + 'attribution_skill_by_group.csv', index=False)
+        imp = pd.concat(imps)
+        imp['relative_importance_%'] = imp['mean_abs_SHAP_%']   ## 2026-12-18: same number, named as in the paper
+        imp.to_csv(self.outdir + 'attribution_importance_by_group.csv', index=False)
+        print(skill.round(3).to_string())
+        self.heatmap(imp, skill)
+        pass
+
+    def heatmap(self, imp, skill):
+        from matplotlib.colors import BoundaryNorm
+        from matplotlib.patches import Rectangle
+        feats = [f for f in self.feat_dic[self.name] if f in set(imp['driver'])]
+        cat_of = {f: c for c, fs in self.cat_dic.items() for f in fs}
+        V = imp.pivot(index='driver', columns='group', values='mean_abs_SHAP_%').reindex(index=feats, columns=self.groups)
+        D = imp.pivot(index='driver', columns='group', values='direction').reindex(index=feats, columns=self.groups)
+        sk = skill.set_index('group')
+        fs = self.fs + 2
+        levels = [0, 2, 4, 6, 8, 10, 15, 20, 30]
+        cmap = plt.get_cmap('YlOrBr', len(levels) - 1)
+        norm = BoundaryNorm(levels, cmap.N)
+        fig, ax = plt.subplots(figsize=(11, 11))
+        im = ax.imshow(V.values, cmap=cmap, norm=norm, aspect='auto')
+        for i in range(len(feats)):
+            for j in range(len(self.groups)):
+                v = V.values[i, j]
+                if not np.isfinite(v):
+                    continue
+                sgn = '+' if D.values[i, j] == '+' else '\u2212'
+                ax.text(j, i, f'{sgn}{v:.0f}', ha='center', va='center', fontsize=fs - 3,
+                        color='white' if v >= 15 else 'k')
+        ## predictor-group colour strip and separators
+        for i, f in enumerate(feats):
+            ax.add_patch(Rectangle((-0.95, i - 0.5), 0.35, 1, color=self.cat_colors[cat_of[f]], clip_on=False))
+            if i > 0 and cat_of[f] != cat_of[feats[i - 1]]:
+                ax.axhline(i - 0.5, color='white', lw=3)
+        ax.set_yticks(range(len(feats)))
+        ax.set_yticklabels([self.labels.get(f, f) for f in feats], fontsize=fs - 2)
+        ax.tick_params(axis='y', pad=28, length=0)
+        ax.set_xticks(range(len(self.groups)))
+        ax.set_xticklabels([f'{g}\nn = {int(sk.loc[g, "n_pix"])}\nR$^2$ = {sk.loc[g, "R2_block_CV"]:.2f}'
+                            for g in self.groups], fontsize=fs - 3)
+        ax.xaxis.tick_top()
+        ax.tick_params(axis='x', length=0)
+        for sp in ax.spines.values():
+            sp.set_visible(False)
+        cb = fig.colorbar(im, ax=ax, fraction=0.04, pad=0.03, ticks=levels)
+        cb.set_label('Relative importance (%)', fontsize=fs - 2)
+        cb.ax.tick_params(labelsize=fs - 4)
+        hs = [Rectangle((0, 0), 1, 1, color=self.cat_colors[c]) for c in self.cat_dic]
+        ax.legend(hs, list(self.cat_dic), fontsize=fs - 4, frameon=False, ncol=3, loc='upper center',
+                  bbox_to_anchor=(0.45, -0.02))
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            plt.savefig(self.outdir + 'Fig_attribution_heatmap_by_group.png', dpi=300, bbox_inches='tight')
+            plt.savefig(self.outdir + 'Fig_attribution_heatmap_by_group.pdf', bbox_inches='tight')
+        plt.close()
+        print('saved Fig_attribution_heatmap_by_group')
+
+
 def main():
-    Elevation_download().run()
-    MTBS_severity_download().run()   ## 2026-12-17
+    # Elevation_download().run()
+    # MTBS_severity_download().run()   ## 2026-12-17
     # MODIS_Terra_attribution().run()   ## (done) 2026-12-16: Forest and Grass perennial models
-    MODIS_Terra_attribution_all().run()   ## 2026-12-16: pooled model, all vegetation groups
+    # MODIS_Terra_attribution_all().run()   ## (done) 2026-12-16: pooled model, all vegetation groups
+    MODIS_Terra_attribution_by_group().run()   ## 2026-12-18: one model per vegetation group, importance heatmap
     pass
 
 
