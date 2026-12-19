@@ -54,9 +54,14 @@ class MODIS_Terra_slides(Slide_figure):
         # self.bivariate_bestscale_SPEI_LAI()   ## (done) 2026-12-16: 'Weak change', a map + b LAI response per SPEI trend class, SPEI class bars -> SI
         # self.bivariate_severity_SPEItrend()   ## (done) 2026-12-16: megadrought severity x best-scale SPEI trend
         # self.severity_SPEItrend_LAI_response()   ## (done) 2026-12-16: greening / browning fraction per severity x SPEI trend
-        # self.lai_spei_overview()   ## (done) 2026-12-17: Figure 2 (+ paper PDF Fig2_LAI_SPEI_overview.pdf); a severity, b SPEI trend, c LAI trend maps + d/e greening / browning matrices
-        self.time_series_long()   ## 2026-12-17: Figure 1, megadrought pixels only, + SIF / VOD row (cached, redraws the p labels)
-        self.fig_sif_check_lpdr()   ## 2026-12-17 (SI): LPDR VOD check of the LHSIF drop; run VOD_processing.LPDR_regional first
+        # self.lai_spei_overview()   ## (done) 2026-12-18: Figure 2 relaid out (a, b / c, d bars / e, f); 2026-12-17: Figure 2 (+ paper PDF Fig2_LAI_SPEI_overview.pdf); a severity, b SPEI trend, c LAI trend maps + d/e greening / browning matrices
+        # self.time_series_long()   ## (done) 2026-12-17: Figure 1, megadrought pixels only, + SIF / VOD row
+        # self.fig_sif_check_lpdr()   ## (done) 2026-12-17 (SI): LPDR VOD check of the LHSIF drop
+        self.fig5()   ## 2026-12-19: Fig. 5, greening pixels (a cover share, b cover heatmap, c cover attribution model 3, d residual accounting)
+        self.fig_greening_attribution()   ## 2026-12-19: greening attribution (run MODIS_Terra_fig5.py first)
+        self.lai_spei_overview()   ## 2026-12-19: Fig. 2, area % as bar charts inside the maps (no % in the legends)
+        self.lai_spei_overview(sig=True)   ## 2026-12-19: SI version, classes by significance (p < 0.05)
+        # self.fig5_mechanisms_SI()   ## 2026-12-18: 3 x 2 version (expected vs observed ... attribution), on hold, how grasslands / shrublands kept leaf area; run MODIS_Terra_fig5.py first
         pass
 
     def time_series(self):
@@ -616,7 +621,11 @@ class MODIS_Terra_slides(Slide_figure):
             plt.close()
         print('saved Slide_MODIS_severity_SPEItrend_LAI_response')
 
-    def lai_spei_overview(self):
+    def lai_spei_overview(self, sig=False):
+        ## 2026-12-19: legends without the area %; the area % of each class as a small bar chart inside each map (a-c)
+        ## 2026-12-19: sig=True -> SI version by significance (p < 0.05): LAI significant greening / browning (MK test,
+        ##   LAI_GS_p_MK) and best-scale SPEI significant wetting / drying (spei_p), all other pixels 'No significant
+        ##   trend'; same layout; output FigS_LAI_SPEI_overview_significance.pdf
         ## 2026-12-16: overview figure, MODIS 2000-2024
         ##   2026-12-17: order a severity, b SPEI trend, c LAI trend (conditions, then response); one colour scale
         ##     with colour bars for d, e; note with the filter and the Extreme x Drying sample per group
@@ -652,6 +661,15 @@ class MODIS_Terra_slides(Slide_figure):
         d.loc[d['spei_trend'] > thr, 'SPEI_class'] = 'Wetting'
         d['LAI_mag'] = np.where(d['LAI_GS_trend_rel'] > lai_thr, 'Greening',
                                 np.where(d['LAI_GS_trend_rel'] < -lai_thr, 'Browning', 'Weak change'))
+        if sig:   ## 2026-12-19: SI, classes by significance (p < 0.05), 'Weak change' = no significant trend
+            ok = d['spei_trend'].notna()
+            d.loc[ok, 'SPEI_class'] = np.where((d.loc[ok, 'spei_p'] < 0.05) & (d.loc[ok, 'spei_trend'] < 0), 'Drying',
+                                               np.where((d.loc[ok, 'spei_p'] < 0.05) & (d.loc[ok, 'spei_trend'] > 0),
+                                                        'Wetting', 'Weak change'))
+            sl = d['LAI_GS_p_MK'] < 0.05
+            d['LAI_mag'] = np.where(sl & (d['LAI_GS_trend_rel'] > 0), 'Greening',
+                                    np.where(sl & (d['LAI_GS_trend_rel'] < 0), 'Browning', 'Weak change'))
+            lai_show = {'Browning': 'Sig. browning', 'Weak change': 'No sig. trend', 'Greening': 'Sig. greening'}
         use = d['megadrought'] & (d['SPEI_class'] != '') & d['LAI_GS_trend_rel'].notna()
         md = d[use]
         hatch = np.where(~use.values, 1., np.nan)
@@ -671,21 +689,27 @@ class MODIS_Terra_slides(Slide_figure):
                         rows.append({'group': g, 'response': lab, 'tier': t, 'SPEI_class': c, 'n_pix': len(x),
                                      'fraction_%': M[i, j]})
                 mats[(g, lab)] = (M, N)
-        pd.DataFrame(rows).to_csv(self.outdir + 'LAI_SPEI_overview_matrices.csv', index=False)
+        pd.DataFrame(rows).to_csv(self.outdir + ('LAI_SPEI_overview_matrices_significance.csv' if sig else
+                                                 'LAI_SPEI_overview_matrices.csv'), index=False)
         lon = np.linspace(self.extent[0] + 0.025, self.extent[1] - 0.025, 449)
         lat = np.linspace(self.extent[3] - 0.025, self.extent[2] + 0.025, 468)
         arr_h = np.nan_to_num(self.pix_map(d.assign(h=hatch), 'h'))
         with plt.rc_context(self.font):
-            fig = plt.figure(figsize=(self.figsize[0] * 1.25, self.figsize[1] * 1.75))
-            outer = fig.add_gridspec(2, 1, height_ratios=[1.15, 1.25], hspace=0.42)
-            top = outer[0].subgridspec(1, 3, wspace=0.06)
+            ## 2026-12-18: layout: row 1 a severity, b SPEI trend; row 2 c LAI trend, d LAI trend classes by
+            ##   vegetation type (area %, same classes as c); then the e / f matrices
+            fig = plt.figure(figsize=(self.figsize[0] * 1.15, self.figsize[1] * 3.0))
+            outer = fig.add_gridspec(2, 1, height_ratios=[2.5, 1.2], hspace=0.28)
+            top = outer[0].subgridspec(2, 2, wspace=0.12, hspace=0.3)
+            map_slots = [top[0, 0], top[0, 1], top[1, 0]]
             ## a-c maps
             ## 2026-12-17: order = conditions first, then response: a severity, b SPEI trend, c LAI trend
             map_list = [('a', 'tier', tiers, tier_col, {t: t for t in tiers}),
-                        ('b', 'SPEI_class', trends, trend_col, {t: t for t in trends}),
+                        ('b', 'SPEI_class', trends, trend_col,
+                         {'Wetting': 'Sig. wetting', 'Weak change': 'No sig. trend', 'Drying': 'Sig. drying'} if sig
+                         else {t: t for t in trends}),
                         ('c', 'LAI_mag', lai_cls, lai_col, lai_show)]
             for k, (letter, colname, cats, cdic, sdic) in enumerate(map_list):
-                ax = fig.add_subplot(top[k], projection=ccrs.PlateCarree())
+                ax = fig.add_subplot(map_slots[k], projection=ccrs.PlateCarree())
                 ax.contourf(lon, lat, arr_h, levels=[0.5, 1.5], colors='none', hatches=['////'],
                             transform=ccrs.PlateCarree())
                 code = md[colname].map({c: n for n, c in enumerate(cats)}).values.astype(float)
@@ -693,16 +717,58 @@ class MODIS_Terra_slides(Slide_figure):
                           norm=BoundaryNorm(np.arange(-0.5, len(cats)), len(cats)), extent=self.extent,
                           transform=ccrs.PlateCarree(), interpolation='nearest')
                 self.map_axes(ax, '', letter)
-                if k > 0:   ## latitude labels only on a
+                if k == 1:   ## latitude labels on the left column only (a, c)
                     from cartopy.mpl.gridliner import Gridliner
                     for gl in list(getattr(ax, '_gridliners', [])) + [x for x in ax.get_children()
                                                                        if isinstance(x, Gridliner)]:
                         gl.left_labels = False
-                hs = [mpatches.Patch(color=cdic[c], label=f'{sdic[c]} {self.area_pct_col(md, colname, c):.0f}%')
-                      for c in cats[::-1]]
+                hs = [mpatches.Patch(color=cdic[c], label=sdic[c]) for c in cats[::-1]]   ## 2026-12-19: no % in the legend
+                ## 2026-12-19: area % of each class as a small bar chart in the lower left (ocean) corner of the map
+                iax = ax.inset_axes([0.035, 0.035, 0.25, 0.17])
+                vals = [self.area_pct_col(md, colname, c) for c in cats[::-1]]
+                iax.bar(range(len(vals)), vals, 0.75, color=[cdic[c] for c in cats[::-1]], edgecolor='#666666', lw=0.6)
+                for xi, v in enumerate(vals):
+                    iax.text(xi, v + 2, f'{v:.0f}', ha='center', va='bottom', fontsize=self.map_fs - 6)
+                iax.set_ylim(0, max(vals) * 1.35)
+                iax.set_xticks([])
+                iax.set_yticks([])
+                iax.patch.set_alpha(0)
+                for sp_ in ['top', 'right', 'left']:
+                    iax.spines[sp_].set_visible(False)
+                iax.text(0.0, 1.0, '% area', transform=iax.transAxes, fontsize=self.map_fs - 6, va='bottom',
+                         color='#555555')
                 ax.legend(handles=hs, loc='upper center', bbox_to_anchor=(0.5, -0.12), ncol=2, frameon=False,
                           fontsize=self.map_fs - 3, handlelength=1.2, labelspacing=0.3, columnspacing=0.8)
-            ## d, e matrices
+            ## d (2026-12-18): LAI trend classes by vegetation type, % of area (area-weighted), All on top
+            ax = fig.add_subplot(top[1, 1])
+            bar_groups = ['All'] + groups[:-1]
+            ypos = [0] + [k + 1.6 for k in range(len(bar_groups) - 1)]
+            for yy, g in zip(ypos, bar_groups):
+                s_ = md if g == 'All' else md[md['group5'] == g]
+                left = 0
+                for c in lai_cls:
+                    v = self.area_pct_col(s_, 'LAI_mag', c)
+                    ax.barh(yy, v, left=left, height=0.72, color=lai_col[c], edgecolor='white', lw=1)
+                    if v >= 4:
+                        ax.text(left + v / 2, yy, f'{v:.0f}', ha='center', va='center', fontsize=self.map_fs - 1,
+                                fontweight='bold', color='white' if c == 'Browning' else 'black')
+                    left += v
+            ax.set_yticks(ypos)
+            ax.set_yticklabels([names[g] for g in bar_groups], fontsize=self.map_fs)
+            ax.get_yticklabels()[0].set_fontweight('bold')
+            ax.invert_yaxis()
+            ax.set_xlim(0, 100)
+            ax.set_xlabel('% of area', fontsize=self.map_fs)
+            ax.tick_params(axis='x', labelsize=self.map_fs - 1)
+            ax.tick_params(axis='y', length=0)
+            for sp_ in ['top', 'right']:
+                ax.spines[sp_].set_visible(False)
+            ax.set_title('LAI trend 2000\u20132024 by vegetation type', fontsize=self.map_fs, loc='left', pad=8)
+            pos = ax.get_position()
+            ax.set_position([pos.x0 + 0.3 * pos.width, pos.y0 + 0.12 * pos.height, 0.7 * pos.width, 0.76 * pos.height])
+            fig.text(pos.x0 + 0.02 * pos.width, pos.y0 + 0.88 * pos.height, 'd', fontsize=24, fontweight='bold',
+                     va='bottom')
+            ## e, f matrices
             ## 2026-12-17: one colour scale (same levels) for every panel of d and e, colour bar per row
             bottom = outer[1].subgridspec(2, len(groups) + 1, wspace=0.15, hspace=0.4,
                                           width_ratios=[1] * len(groups) + [0.12])
@@ -733,7 +799,7 @@ class MODIS_Terra_slides(Slide_figure):
                     for sp_ in ax.spines.values():
                         sp_.set_visible(False)
                     ax.set_xticks([0.5, 1.5, 2.5])
-                    ax.set_xticklabels(['Wet', 'Weak', 'Dry'] if r == 1 else [], fontsize=self.map_fs - 5)
+                    ax.set_xticklabels((['Wet', 'n.s.', 'Dry'] if sig else ['Wet', 'Weak', 'Dry']) if r == 1 else [], fontsize=self.map_fs - 5)
                     ax.set_yticks([0.5, 1.5, 2.5])
                     ax.set_yticklabels(['Mod.', 'Sev.', 'Ext.'] if k == 0 else [], fontsize=self.map_fs - 5)
                     if r == 0:
@@ -748,14 +814,15 @@ class MODIS_Terra_slides(Slide_figure):
                         pos = cax.get_position()
                         cax.set_position([pos.x0 + 0.01, pos.y0 + 0.1 * pos.height, pos.width, 0.8 * pos.height])
                     if k == 0:
-                        ax.text(-0.8, 1.12 if r == 0 else 1.05, 'de'[r], transform=ax.transAxes, fontsize=24,
+                        ax.text(-0.8, 1.12 if r == 0 else 1.05, 'ef'[r], transform=ax.transAxes, fontsize=24,
                                 fontweight='bold', va='bottom')
                         ax.text(-0.8, 1.12 if r == 0 else 1.05, '      ' + title, transform=ax.transAxes,
                                 fontsize=self.map_fs - 2, va='bottom')
             ## 2026-12-17: paper PDF without the note (the note goes in the caption)
             paper_dir = this_root + rf'coworkplayground\figures\\'
             T.mk_dir(paper_dir, force=True)
-            plt.savefig(paper_dir + 'Fig2_LAI_SPEI_overview.pdf', bbox_inches='tight')
+            plt.savefig(paper_dir + ('FigS_LAI_SPEI_overview_significance.pdf' if sig else 'Fig2_LAI_SPEI_overview.pdf'),
+                        bbox_inches='tight')
             ## 2026-12-17: note with the pixel filter and the sample of the boxed Extreme x Drying cell per group
             box = []
             for g in groups:
@@ -763,14 +830,16 @@ class MODIS_Terra_slides(Slide_figure):
                 x = s_[(s_['tier'] == 'Extreme') & (s_['SPEI_class'] == 'Drying')]
                 box.append(f"{names[g]} {len(x)} ({x['area_weight'].sum() / s_['area_weight'].sum() * 100:.0f}%)")
             note = ('Pixels: megadrought (mean SPEI24 2000-2024 < -0.5) with a best SPEI scale (detrended LAI-SPEI '
-                    'r > 0). LAI trend > +0.5 / < -0.5 %/yr; SPEI trend > +0.1 / < -0.1 per decade.\n'
-                    'd, e: rows = severity (a), columns = SPEI trend (b); same colour scale in all panels; '
+                    'r > 0). ' + ('Classes by significance (p < 0.05; LAI Mann-Kendall, SPEI trend test).\n' if sig else
+                    'LAI trend > +0.5 / < -0.5 %/yr; SPEI trend > +0.1 / < -0.1 per decade.\n') +
+                    'e, f: rows = severity (a), columns = SPEI trend (b); same colour scale in all panels; '
                     '\u2013: < 30 pixels.\nBoxed Extreme \u00d7 Drying, pixels (% of the group\'s area): '
                     + '; '.join(box))
             fig.text(0.5, 0.045, note, ha='center', va='top', fontsize=self.map_fs - 5, color='#555555',
                      linespacing=1.4)
-            plt.savefig(self.outdir + 'Slide_MODIS_LAI_SPEI_overview.png', dpi=300, bbox_inches='tight')
-            plt.savefig(self.outdir + 'Slide_MODIS_LAI_SPEI_overview.pdf', bbox_inches='tight')
+            sfx = '_significance' if sig else ''
+            plt.savefig(self.outdir + f'Slide_MODIS_LAI_SPEI_overview{sfx}.png', dpi=300, bbox_inches='tight')
+            plt.savefig(self.outdir + f'Slide_MODIS_LAI_SPEI_overview{sfx}.pdf', bbox_inches='tight')
             plt.close()
         print('saved Slide_MODIS_LAI_SPEI_overview')
 
@@ -1040,6 +1109,416 @@ class MODIS_Terra_slides(Slide_figure):
             plt.savefig(self.outdir + 'Fig_SI_SIF_check_LPDR.pdf', bbox_inches='tight')
             plt.savefig(this_root + rf'coworkplayground\figures\FigS_SIF_check_LPDR.pdf', bbox_inches='tight')   ## paper SI
             plt.close()
+
+    def fig5(self):
+        ## 2026-12-18: Fig. 5, greening pixels only (MODIS GS LAI relative trend > +0.5 %/yr) of shrublands and
+        ##   grasslands in the megadrought region (numbers: MODIS_Terra_fig5.py, fig5_summary.csv, set 'greening',
+        ##   area-weighted means), MODIS 2000-2024; expected vs observed left out for now
+        ## b ln(LAI) trend = cover expansion (RAP total cover) + within-cover greening (LAI per cover), OLS slopes as c
+        ## b heatmap: RAP cover trend by plant group (rows) x vegetation type (columns), percentage points / yr
+        ## 2026-12-19 (Wen): a = cover heatmap, b = cover share bars (swapped back, no panel titles), c = temporal attribution of the
+        ##   cover expansion (model 2, MODIS_Terra_fig5.cover_attribution, fig5_cover_attribution.csv): observed ln F
+        ##   trend = winter P (Oct-Mar) + monsoon P (Jul-Sep) + VPD + residual; the LAI attribution panel dropped
+        ## output: Fig5_maintain_LAI.png / .pdf (+ coworkplayground\figures\Fig5_maintain_LAI.pdf)
+        from matplotlib.colors import TwoSlopeNorm
+        f5 = this_root + rf'Result2\03_response\MODIS_Terra_fig5\\'
+        t = pd.read_csv(f5 + 'fig5_summary.csv')
+        t = t[t['set'] == 'greening'].set_index('group')
+        groups = ['Shrub', 'Grass annual', 'Grass perennial', 'All three']
+        glab = ['Shrubland', 'Annual\ngrassland', 'Perennial\ngrassland', 'All']
+        t = t.reindex(groups)
+        x = np.arange(len(groups))
+        fs = self.map_fs + 1
+
+        def style(ax, ylab, letter, title, ncol):
+            ax.axhline(0, color='k', lw=0.8)
+            ax.set_xticks(x)
+            ax.set_xticklabels(glab, fontsize=fs - 3)
+            ax.set_ylabel(ylab, fontsize=fs - 1)
+            ax.tick_params(axis='y', labelsize=fs - 4)
+            ax.spines[['top', 'right']].set_visible(False)
+            ax.set_title(title, fontsize=fs, loc='left', pad=12)
+            ax.text(-0.22, 1.05, letter, transform=ax.transAxes, fontsize=fs + 6, fontweight='bold')
+            ax.legend(frameon=False, fontsize=fs - 4, loc='upper center', bbox_to_anchor=(0.5, -0.2), ncol=ncol,
+                      handlelength=1.2, columnspacing=1.2)
+
+        with plt.rc_context(self.font):
+            ## 2026-12-19: row 1 a (cover heatmap), b (cover share bars); row 2 c (attribution of the LAI trend)
+            ## 2026-12-19: third row d (descriptive accounting of the residual)
+            fig = plt.figure(figsize=(19, 19.5))
+            gsp = fig.add_gridspec(3, 2, width_ratios=[1, 1.2], height_ratios=[0.8, 1, 1], wspace=0.45, hspace=0.6)
+            ## b (2026-12-18, drawn second): share (%) of the LAI trend from cover expansion vs within-cover greening,
+            ##   100% horizontal bars, rows as the heatmap
+            ax = fig.add_subplot(gsp[0, 0])   ## 2026-12-19 (final): share bars = panel a
+            rows_b = groups[:-1]
+            rlab_b = ['Shrubland', 'Annual grassland', 'Perennial grassland']
+            ## 2026-12-19: shares from the same OLS decomposition as c (fig5_greening_attribution.csv): cover expansion /
+            ##   observed; > 100 % (within-cover term slightly negative, not significant) drawn as 100 % and labelled
+            ##   '\u2248100%'
+            ta_b = pd.read_csv(f5 + 'fig5_greening_attribution.csv').set_index(['group', 'term'])['mean']
+            share_raw = np.array([ta_b[(g, 'h_cover')] / ta_b[(g, 'h_obs')] * 100 for g in rows_b])
+            share = np.clip(share_raw, 0, 100)
+            yb = np.arange(len(rows_b))
+            ax.barh(yb, share, 0.5, color='#17765E', label='Cover expansion')
+            ax.barh(yb, 100 - share, 0.5, left=share, color='#D5E6E0', label='Within-cover greening')
+            for yi, sh, sr in zip(yb, share, share_raw):
+                ax.text(sh - 2, yi, f'{sr:.0f}%' if sr <= 100 else '\u2248100%', ha='right', va='center',
+                        fontsize=fs + 1, fontweight='bold', color='white')
+            ax.set_yticks(yb)
+            ax.set_yticklabels(rlab_b, fontsize=fs - 2, color='#1F2933')
+            ax.invert_yaxis()
+            ax.set_xlim(0, 100)
+            ax.set_xticks([0, 25, 50, 75, 100])
+            ax.tick_params(axis='x', labelsize=fs - 4, colors='#52606D', length=0)
+            ax.tick_params(axis='y', length=0)
+            ax.grid(axis='x', color='#E4E7EB', lw=1)
+            ax.set_axisbelow(True)
+            for sp_ in ax.spines.values():
+                sp_.set_visible(False)
+            ax.set_xlabel('Share of the LAI trend (%)', fontsize=fs - 3, color='#52606D')
+            leg = ax.legend(frameon=False, fontsize=fs - 3, loc='lower left', bbox_to_anchor=(0, 1.0), ncol=2,
+                            handlelength=1.0, columnspacing=2.0)
+            for tx, c_ in zip(leg.get_texts(), ['#17765E', '#52606D']):
+                tx.set_color(c_)
+            ## 2026-12-19: no panel titles (Wen)
+            ax.annotate('a', xy=(0, 1), xycoords='axes fraction', xytext=(-175, 30), textcoords='offset points',
+                        fontsize=fs + 6, fontweight='bold', va='bottom')
+            ## b heatmap of cover trends (2026-12-18: rows = vegetation types, columns = plant groups, labels on top,
+            ##   white gaps, muted teal (+) / brown (-) scale, values in the cells, no colour bar)
+            from matplotlib.colors import LinearSegmentedColormap
+            from matplotlib.patches import Rectangle
+            ax = fig.add_subplot(gsp[0, 1])   ## 2026-12-19 (final): heatmap = panel b
+            comps = [c for c in ['TRE', 'SHR', 'PFG', 'AFG', 'BGR'] if f'f_{c}' in t.columns]
+            clab = {'TRE': 'Trees', 'SHR': 'Shrubs', 'PFG': 'Perennial\ngrass', 'AFG': 'Annual\ngrass',
+                    'BGR': 'Bare\nground'}
+            rows_g = groups[:-1]
+            rlab = ['Shrubland', 'Annual grassland', 'Perennial grassland']
+            M = np.array([[t.loc[g, f'f_{c}'] for c in comps] for g in rows_g])
+            vmax = np.nanmax(np.abs(M))
+            cmap = LinearSegmentedColormap.from_list('cov', ['#A0561F', '#E9D6C4', '#F7F5F0', '#C9DDD4', '#127A5C'])
+            norm = TwoSlopeNorm(0, -vmax, vmax)
+            for i in range(M.shape[0]):
+                for j in range(M.shape[1]):
+                    v = M[i, j]
+                    ax.add_patch(Rectangle((j - 0.5, i - 0.5), 1, 1, fc=cmap(norm(v)), ec='white', lw=3))
+                    ax.text(j, i, f'{v:+.2f}', ha='center', va='center', fontsize=fs - 1,
+                            color='white' if abs(v) > 0.55 * vmax else '#1F2933')
+            ax.set_xlim(-0.5, M.shape[1] - 0.5)
+            ax.set_ylim(M.shape[0] - 0.5, -0.5)
+            ax.set_aspect('equal')
+            ax.set_xticks(range(len(comps)))
+            ax.set_xticklabels([clab[c] for c in comps], fontsize=fs - 3, color='#52606D')
+            ax.xaxis.tick_top()
+            ax.set_yticks(range(len(rows_g)))
+            ax.set_yticklabels(rlab, fontsize=fs - 2, color='#1F2933')
+            ax.tick_params(length=0)
+            for sp_ in ax.spines.values():
+                sp_.set_visible(False)
+            ax.annotate('Cover trend 2000\u20132024 (percentage points per year)', xy=(0, 1), xycoords='axes fraction',
+                        xytext=(0, 52), textcoords='offset points', fontsize=fs - 4, color='#52606D', va='bottom')
+            ax.annotate('b', xy=(0, 1), xycoords='axes fraction', xytext=(-175, 52), textcoords='offset points',
+                        fontsize=fs + 6, fontweight='bold', va='bottom')
+            ## c (2026-12-19, side-by-side bars as the forest attribution figure, Wen) attribution of the LAI trend,
+            ##   % per decade: per vegetation type observed | dashed line | cover expansion, soil moisture, VPD, other
+            ##   factors (they add up to observed); error bars 95 % CI (1 deg block bootstrap), ** / * = 99 / 95 % CI
+            ##   excludes 0; vegetation types separated by grey dashed lines
+            ax = fig.add_subplot(gsp[1, :])   ## c
+            ## 2026-12-19: c = temporal attribution of the cover trend (model 2): observed | winter P, monsoon P, VPD,
+            ##   residual
+            ## 2026-12-19 (later): c = model 3, pooled first-difference panel (MODIS_Terra_fig5.cover_panel,
+            ##   fig5_cover_panel.csv, greening): observed | hydroclimate, antecedent water, fire (disturbance + post-fire
+            ##   recovery), residual
+            ta = pd.read_csv(f5 + 'fig5_cover_panel.csv')
+            ta = ta[ta['set'] == 'greening']
+            terms = [('Observed', 'Observed', '#5A5A5A'), ('Hydroclimate', 'Hydro-\nclimate', '#7F9BB3'),
+                     ('Antecedent water', 'Antecedent\nwater', '#A9BFA0'), ('Fire', 'Fire', '#C29276'),
+                     ('Residual', 'Residual', '#C9C9C9')]
+            rows_c = groups[:-1]
+            rlab_c = ['Shrubland', 'Annual grassland', 'Perennial grassland']
+            off = [0, 1.45, 2.6, 3.75, 4.9]
+            step, w = 6.6, 0.72
+            lo_all = ta[ta['term'].isin([k for k, _, _ in terms])]['lo95'].min()
+            hi_all = ta[ta['term'].isin([k for k, _, _ in terms])]['hi95'].max()
+            span = hi_all - min(lo_all, 0)
+            xt, xl = [], []
+            for i, g in enumerate(rows_c):
+                tg = ta[ta['group'] == g].set_index('term')
+                for o, (term, lab, col) in zip(off, terms):
+                    xx = step * i + o
+                    m, lo, hi = tg.loc[term, ['mean', 'lo95', 'hi95']]
+                    ax.bar(xx, m, w, color=col)
+                    ax.errorbar(xx, m, yerr=[[m - lo], [hi - m]], color='#333333', capsize=4, lw=1.4)
+                    sig = '**' if (tg.loc[term, 'lo99'] > 0 or tg.loc[term, 'hi99'] < 0) else \
+                        '*' if (lo > 0 or hi < 0) else 'n.s.'
+                    yy = hi if m >= 0 else lo
+                    ax.text(xx, yy + (0.03 if m >= 0 else -0.03) * span, sig, ha='center',
+                            va='bottom' if m >= 0 else 'top', fontsize=fs - 5, color='#444444')
+                    xt.append(xx)
+                    xl.append(lab)
+                ax.axvline(step * i + 0.72, color='#777777', ls='--', lw=1.1)   ## observed | contributions
+                if i < len(rows_c) - 1:
+                    ax.axvline(step * i + 5.75, color='#BBBBBB', ls='--', lw=1.1)   ## next vegetation type
+                ax.text(step * i + 2.45, 1.02, rlab_c[i], transform=ax.get_xaxis_transform(), ha='center',
+                        va='bottom', fontsize=fs, color='#2E5E3E', fontweight='bold')
+                ## 2026-12-19: '% explained' = (cover + soil moisture + VPD) / observed; > 100 % (residual slightly negative,
+                ##   not significant) written as '\u2248100%', as in b
+                ## 2026-12-19 (model 3): residual share of the observed trend instead of '% explained'
+                rs = tg.loc['Residual', 'mean'] / tg.loc['Observed', 'mean'] * 100
+                ax.text(step * i + 2.4, 0.97, 'Residual: ' + (f'{rs:.0f}%' if rs < 100 else '\u2248100%'),
+                        transform=ax.get_xaxis_transform(), ha='center', va='top', fontsize=fs - 1,
+                        color='#2E5E3E', fontweight='bold')
+            ax.axhline(0, color='#777777', lw=1)
+            ax.set_xticks(xt)
+            ax.set_xticklabels(xl, fontsize=fs - 4, color='#1F2933')
+            ax.tick_params(axis='x', length=0)
+            ax.set_xlim(-0.7, step * (len(rows_c) - 1) + 5.6)
+            ax.set_ylim(min(lo_all, 0) - 0.12 * span, hi_all + 0.12 * span)
+            ax.tick_params(axis='y', labelsize=fs - 3)
+            ax.set_ylabel('Vegetation cover trend 2000\u20132024\n(% per decade)', fontsize=fs - 1)
+            ax.spines[['top', 'right']].set_visible(False)
+            ax.annotate('c', xy=(0, 1), xycoords='axes fraction', xytext=(-130, 10), textcoords='offset points',
+                        fontsize=fs + 6, fontweight='bold', va='bottom')
+            ## d (2026-12-19) descriptive accounting of the residual of c (not a causal attribution): residual x share of
+            ##   the 2000-2004 -> 2020-2024 cover gain that refills the drought deficit (recovery, H1) + residual x
+            ##   (1 - that share) split by the plant groups' share of the gain (woody = tree + shrub, annual grass,
+            ##   perennial grass; H2); fig5_tests_summary.csv (greening), area-weighted means; the parts add up to the
+            ##   residual
+            ax = fig.add_subplot(gsp[2, :])
+            ts = pd.read_csv(f5 + 'fig5_tests_summary.csv')
+            ts = ts[ts['set'] == 'greening'].set_index('group')
+            parts = [('Residual', 'Residual', '#C9C9C9'), ('rec', 'Drought\nrecovery', '#B9A7C9'),
+                     ('woody', 'Woody', '#6F8F5E'), ('afg', 'Annual\ngrass', '#D9C27A'),
+                     ('pfg', 'Perennial\ngrass', '#9DB58A')]
+            xt, xl = [], []
+            vals_all = []
+            for i, g in enumerate(rows_c):
+                res = ta[(ta['group'] == g) & (ta['term'] == 'Residual')]['mean'].iloc[0]
+                r_ = ts.loc[g]
+                comp = {'woody': r_['dTRE'] + r_['dSHR'], 'afg': r_['dAFG'], 'pfg': r_['dPFG']}
+                csum = sum(comp.values())
+                sh_rec = min(max(r_['recovery'] / r_['gain'], 0), 1) if r_['gain'] > 0 else 0
+                v = {'Residual': res, 'rec': res * sh_rec}
+                for k in comp:
+                    v[k] = res * (1 - sh_rec) * comp[k] / csum if csum != 0 else np.nan
+                for o, (k, lab, col) in zip(off, parts):
+                    xx = step * i + o
+                    ax.bar(xx, v[k], w, color=col)
+                    ax.text(xx, v[k] + (0.15 if v[k] >= 0 else -0.15), f'{v[k]:.1f}', ha='center',
+                            va='bottom' if v[k] >= 0 else 'top', fontsize=fs - 5, color='#444444')
+                    xt.append(xx)
+                    xl.append(lab)
+                    vals_all.append(v[k])
+                ax.axvline(step * i + 0.72, color='#777777', ls='--', lw=1.1)
+                if i < len(rows_c) - 1:
+                    ax.axvline(step * i + 5.75, color='#BBBBBB', ls='--', lw=1.1)
+                ax.text(step * i + 2.45, 1.02, rlab_c[i], transform=ax.get_xaxis_transform(), ha='center',
+                        va='bottom', fontsize=fs, color='#2E5E3E', fontweight='bold')
+            ax.axhline(0, color='#777777', lw=1)
+            ax.set_xticks(xt)
+            ax.set_xticklabels(xl, fontsize=fs - 4, color='#1F2933')
+            ax.tick_params(axis='x', length=0)
+            ax.set_xlim(-0.7, step * (len(rows_c) - 1) + 5.6)
+            lo_, hi_ = min(min(vals_all), 0), max(vals_all)
+            ax.set_ylim(lo_ - 0.1 * (hi_ - lo_), hi_ + 0.15 * (hi_ - lo_))
+            ax.tick_params(axis='y', labelsize=fs - 3)
+            ax.set_ylabel('Residual cover trend\n(% per decade)', fontsize=fs - 1)
+            ax.spines[['top', 'right']].set_visible(False)
+            ax.annotate('d', xy=(0, 1), xycoords='axes fraction', xytext=(-130, 10), textcoords='offset points',
+                        fontsize=fs + 6, fontweight='bold', va='bottom')
+            paper = this_root + rf'coworkplayground\figures\\'
+            plt.savefig(self.outdir + 'Fig5_maintain_LAI.png', dpi=300, bbox_inches='tight')
+            plt.savefig(self.outdir + 'Fig5_maintain_LAI.pdf', bbox_inches='tight')
+            plt.savefig(paper + 'Fig5_maintain_LAI.pdf', bbox_inches='tight')
+            plt.close()
+        print('saved Fig5_maintain_LAI')
+
+    def fig_greening_attribution(self, groups=('Shrub', 'Grass annual', 'Grass perennial')):
+        ## 2026-12-19 (design by Wen): two panels, per vegetation type a grey bar of the observed LAI trend (95 % CI) and
+        ##   next to it one positive / negative stacked bar that adds up to it:
+        ## a structural sources of greening: cover expansion + within-cover greening
+        ## b attribution of LAI trends: cover expansion + root-zone soil moisture + VPD + other factors
+        ## greening pixels of the megadrought region, % per decade, area-weighted means; segments whose 95 % CI (1 deg
+        ##   block bootstrap) includes 0 are hatched; no '% explained' text (2026-12-19, goes in the caption);
+        ##   groups: shrubland and the two grasslands (2026-12-19)
+        ## data: MODIS_Terra_fig5.py -> fig5_greening_attribution.csv
+        ## output: Fig_greening_attribution.png / .pdf (+ coworkplayground\figures\Fig_greening_attribution.pdf)
+        f5 = this_root + rf'Result2\03_response\MODIS_Terra_fig5\\'
+        tab = pd.read_csv(f5 + 'fig5_greening_attribution.csv')
+        names = {'Shrub': 'Shrubland', 'Grass annual': 'Annual\ngrassland', 'Grass perennial': 'Perennial\ngrassland'}
+        panels = [('a', 'Structural sources of greening',
+                   [('h_cover', 'Cover expansion', '#6F9C86'), ('h_within', 'Within-cover greening', '#B7CBB0')]),
+                  ('b', 'Attribution of LAI trends',
+                   [('h_cover', 'Cover expansion', '#6F9C86'), ('h_sm', 'Soil moisture', '#7F9BB3'),
+                    ('h_vpd', 'VPD', '#C29276'), ('h_unexplained', 'Residual', '#C9C9C9')])]
+        fs = self.map_fs + 2
+        w = 0.8
+        step = 2.8
+        with plt.rc_context(self.font):
+            fig, axs = plt.subplots(1, 2, figsize=(3.6 * len(groups) * 2 + 3, 7.5), sharey=True,
+                                    gridspec_kw={'wspace': 0.15})
+            for ax, (letter, title, terms) in zip(axs, panels):
+                for i, g in enumerate(groups):
+                    t = tab[tab['group'] == g].set_index('term')
+                    x0, x1 = step * i, step * i + 1
+                    m, lo, hi = t.loc['h_obs', ['mean', 'lo95', 'hi95']]
+                    ax.bar(x0, m, w, color='#5A5A5A', label='Observed LAI trend' if i == 0 else None)
+                    ax.errorbar(x0, m, yerr=[[m - lo], [hi - m]], color='#222222', capsize=5, lw=1.6)
+                    pos, neg = 0.0, 0.0
+                    for term, lab, col in terms:
+                        v, l_, h_ = t.loc[term, ['mean', 'lo95', 'hi95']]
+                        base = pos if v >= 0 else neg
+                        ax.bar(x1, v, w, bottom=base, color=col, edgecolor='white', lw=0.8,
+                               label=lab if i == 0 else None)
+                        if l_ <= 0 <= h_:   ## not significant
+                            ax.bar(x1, v, w, bottom=base, color='none', edgecolor='white', hatch='///', lw=0)
+                        if v >= 0:
+                            pos += v
+                        else:
+                            neg += v
+                ax.axhline(0, color='#777777', lw=1)
+                ax.set_xticks([step * i + 0.5 for i in range(len(groups))])
+                ax.set_xticklabels([names[g] for g in groups], fontsize=fs - 2)
+                ax.tick_params(axis='x', length=0)
+                ax.set_xlim(-0.8, step * (len(groups) - 1) + 1.8)
+                ax.tick_params(axis='y', labelsize=fs - 2)
+                ax.spines[['top', 'right']].set_visible(False)
+                ax.text(0, 1.04, letter, transform=ax.transAxes, fontsize=fs + 6, fontweight='bold', va='bottom')
+                ax.legend(frameon=False, fontsize=fs - 5, loc='upper center', bbox_to_anchor=(0.5, -0.2), ncol=2,
+                          columnspacing=1.2, handlelength=1.4)
+            axs[0].set_ylabel('LAI trend 2000\u20132024\n(% per decade)', fontsize=fs)
+            y0, y1 = axs[0].get_ylim()
+            axs[0].set_ylim(y0, y1 + 1.0)
+            paper = this_root + rf'coworkplayground\figures\\'
+            plt.savefig(self.outdir + 'Fig_greening_attribution.png', dpi=300, bbox_inches='tight')
+            plt.savefig(self.outdir + 'Fig_greening_attribution.pdf', bbox_inches='tight')
+            plt.savefig(paper + 'Fig_greening_attribution.pdf', bbox_inches='tight')
+            plt.close()
+        print('saved Fig_greening_attribution')
+
+    def fig5_mechanisms_SI(self, thr='0.5'):
+        ## 2026-12-18 (moved to SI the same day: Fig. 5 redrawn as greening vs weak change, see fig5): how did grasslands and shrublands maintain leaf area? greening pixels of the megadrought
+        ##   region (MODIS GS LAI relative trend > +0.5 %/yr), MODIS 2000-2024 only; numbers from MODIS_Terra_fig5.py
+        ##   (fig5_summary.csv, area-weighted means per vegetation type); 3 x 2 panels:
+        ## a expected (interannual sensitivity beta x SPEI trend) vs observed LAI trend; above: expected LAI change from
+        ##   the SPEI step around 2000 (beta x [mean SPEI 2000-2024 - mean 1982-1999])
+        ## b ln(LAI) trend = cover (RAP total cover) + LAI per cover; c RAP cover trend by component (pp / yr)
+        ## d relative trends of GLEAM transpiration T, LAI and T / LAI; e summed year-to-year LAI change in wet / normal /
+        ##   dry years (best-scale SPEI +-thr) and net; f additive attribution (MODIS_Terra_fig5.decomposition): cover
+        ##   change by plant group + within-cover SPEI / VPD contributions + residual = observed ln(LAI) trend
+        ## output: FigS_LAI_mechanisms.png / .pdf (+ coworkplayground\figures\FigS_LAI_mechanisms.pdf)
+        f5 = this_root + rf'Result2\03_response\MODIS_Terra_fig5\\'
+        t = pd.read_csv(f5 + 'fig5_summary.csv')
+        t = t[t['set'] == 'greening'].set_index('group')
+        groups = ['Shrub', 'Grass annual', 'Grass perennial', 'All three']
+        glab = ['Shrubland', 'Annual\ngrassland', 'Perennial\ngrassland', 'All']
+        t = t.reindex(groups)
+        x = np.arange(len(groups))
+        fs = self.map_fs + 1
+        with plt.rc_context(self.font):
+            fig, axs = plt.subplots(3, 2, figsize=(15, 17), gridspec_kw={'hspace': 0.8, 'wspace': 0.3})
+            axs = axs.ravel()
+
+            def bars(ax, cols, labels, colors, w=0.26, fmt='{:+.1f}'):
+                k = len(cols)
+                off = 0.03 * np.nanmax(np.abs(t[cols].values))
+                for j, (c, lb, col) in enumerate(zip(cols, labels, colors)):
+                    v = t[c].values
+                    xx = x + (j - (k - 1) / 2) * w
+                    ax.bar(xx, v, w * 0.92, color=col, label=lb)
+                    for xi, vi in zip(xx, v):
+                        ax.text(xi, vi + (off if vi >= 0 else -off), fmt.format(vi), ha='center',
+                                va='bottom' if vi >= 0 else 'top', fontsize=fs - 6)
+
+            def style(ax, ylab, letter, title, ncol=2):
+                ax.axhline(0, color='k', lw=0.8)
+                ax.set_xticks(x)
+                ax.set_xticklabels(glab, fontsize=fs - 3)
+                ax.set_ylabel(ylab, fontsize=fs - 2)
+                ax.tick_params(axis='y', labelsize=fs - 4)
+                ax.spines[['top', 'right']].set_visible(False)
+                ax.text(-0.2, 1.06, letter, transform=ax.transAxes, fontsize=fs + 6, fontweight='bold')
+                ax.set_title(title, fontsize=fs, loc='left', pad=14)
+                ax.legend(frameon=False, fontsize=fs - 4, loc='upper center', bbox_to_anchor=(0.5, -0.24), ncol=ncol,
+                          columnspacing=1.2, handlelength=1.2)
+
+            ## a expected vs observed
+            ax = axs[0]
+            bars(ax, ['m1_exp_trend', 'a_obs_trend_modis'], ['Expected from SPEI', 'Observed (MODIS)'],
+                 ['#C9B79C', '#2E7D32'], w=0.34, fmt='{:+.2f}')
+            top_ = np.nanmax(t[['m1_exp_trend', 'a_obs_trend_modis']].values)
+            for xi, v in zip(x, t['m1_exp_shift'].values):
+                ax.text(xi, top_ * 1.25, f'{v:+.0f}%', ha='center', va='bottom', fontsize=fs - 4, color='#8C510A')
+            ax.text(-0.5, top_ * 1.45, 'Expected change from the 2000 SPEI drop:', fontsize=fs - 5, color='#8C510A')
+            ax.set_ylim(min(0, np.nanmin(t['m1_exp_trend'].values)) - 0.1, top_ * 1.6)
+            style(ax, 'LAI trend 2000\u20132024\n(% of mean / yr)', 'a', 'Expected vs. observed LAI')
+            ## b cover vs within-cover
+            ax = axs[1]
+            v1, v2 = t['b_lnF'].values, t['b_lnLAIperF'].values
+            ax.bar(x, v1, 0.55, color='#8C6D31', label='Cover expansion')
+            ax.bar(x, v2, 0.55, bottom=v1, color='#9CCC65', label='Within-cover greening')
+            ax.scatter(x, t['b_lnLAI'].values, marker='D', s=60, color='k', zorder=5, label='Total LAI')
+            for xi, a_, b_ in zip(x, v1, v2):
+                ax.text(xi, max(a_ + b_, a_) + 0.05, f'{a_ / (a_ + b_) * 100:.0f}%', ha='center', va='bottom',
+                        fontsize=fs - 5)
+            style(ax, 'Trend 2000\u20132024 (% / yr)', 'b', 'Cover expansion vs. within-cover greening')
+            ax.set_ylim(0, max(t['b_lnLAI'].max(), (v1 + v2).max()) * 1.2)
+            ## c cover change by component
+            ax = axs[2]
+            comps = [c for c in ['TRE', 'SHR', 'PFG', 'AFG', 'BGR'] if f'f_{c}' in t.columns]
+            clab = {'TRE': 'Tree', 'SHR': 'Shrub', 'PFG': 'Perennial grass', 'AFG': 'Annual grass', 'BGR': 'Bare ground'}
+            ccol = {'TRE': '#1B5E20', 'SHR': '#C0892A', 'PFG': '#558B2F', 'AFG': '#D4E157', 'BGR': '#BDBDBD'}
+            bars(ax, [f'f_{c}' for c in comps], [clab[c] for c in comps], [ccol[c] for c in comps], w=0.16,
+                 fmt='{:+.2f}')
+            style(ax, 'Cover trend 2000\u20132024\n(percentage points / yr)', 'c', 'Cover change by plant group',
+                  ncol=3)
+            for tx in list(ax.texts):   ## too many bars for value labels
+                if tx.get_text().startswith(('+', '-')):
+                    tx.remove()
+            ## d canopy water use
+            ax = axs[3]
+            bars(ax, ['c_T', 'c_LAI', 'c_Tleaf'], ['Transpiration (T)', 'LAI', 'T / LAI'],
+                 ['#4393C3', '#2E7D32', '#C0392B'], w=0.26, fmt='{:+.1f}')
+            style(ax, 'Trend 2000\u20132024 (% of mean / yr)', 'd', 'Canopy water use', ncol=3)
+            ## e wet / dry years
+            ax = axs[4]
+            wv, nv, dv = t[f'd{thr}_wet'].values, t[f'd{thr}_normal'].values, t[f'd{thr}_dry'].values
+            ax.bar(x, wv, 0.55, color='#2C7FB8', label=f'Wet years (SPEI > {thr})')
+            ax.bar(x, nv, 0.55, bottom=wv, color='#A6BDDB', label='Normal years')
+            ax.bar(x, dv, 0.55, color='#B35806', label=f'Dry years (SPEI < \u2212{thr})')
+            ax.scatter(x, t[f'd{thr}_net'].values, marker='D', s=60, color='k', zorder=5, label='Net change')
+            for xi, a_, b_, c_ in zip(x, wv, nv, dv):
+                ax.text(xi, a_ + b_ + 5, f'{a_ + b_:+.0f}', ha='center', va='bottom', fontsize=fs - 5)
+                ax.text(xi, c_ - 5, f'{c_:+.0f}', ha='center', va='top', fontsize=fs - 5)
+            style(ax, 'Summed year-to-year LAI change\n(% of mean LAI)', 'e', 'Wet-year gains vs. dry-year losses')
+            ax.set_ylim(min(dv.min(), 0) * 1.25, (wv + nv).max() * 1.2)
+            ## f additive attribution (2026-12-18): LAI trend = cover change by plant group (tree, shrub, perennial grass,
+            ##   annual grass) + within-cover SPEI and VPD contributions + residual (incl. the small cover rest term)
+            ax = axs[5]
+            parts = [('g_TRE', 'Tree cover', '#1B5E20'), ('g_SHR', 'Shrub cover', '#C0892A'),
+                     ('g_PFG', 'Perennial grass cover', '#558B2F'), ('g_AFG', 'Annual grass cover', '#D4E157'),
+                     ('g_SPEI', 'SPEI', '#4393C3'), ('g_VPD', 'VPD', '#D6604D'), ('g_res', 'Residual', '#9E9E9E')]
+            t['g_res'] = t['g_residual'] + t['g_cover_rest']
+            pos_b = np.zeros(len(x))
+            neg_b = np.zeros(len(x))
+            for col_, lb, colr in parts:
+                vals = t[col_].values
+                base = np.where(vals >= 0, pos_b, neg_b)
+                ax.bar(x, vals, 0.55, bottom=base, color=colr, label=lb, edgecolor='white', lw=0.6)
+                pos_b = pos_b + np.where(vals >= 0, vals, 0)
+                neg_b = neg_b + np.where(vals < 0, vals, 0)
+            ax.scatter(x, t['g_obs'].values, marker='D', s=60, color='k', zorder=5, label='Observed LAI trend')
+            for xi, r_, o_ in zip(x, t['g_res'].values, t['g_obs'].values):
+                ax.text(xi, pos_b.max() * 1.08, f'{r_ / o_ * 100:.0f}%', ha='center', va='bottom', fontsize=fs - 5,
+                        color='#555555')
+            ax.text(-0.5, pos_b.max() * 1.22, 'Residual share of the observed trend:', fontsize=fs - 5, color='#555555')
+            style(ax, 'Contribution to LAI trend\n(% / yr)', 'f', 'Attribution of the LAI trend', ncol=3)
+            ax.set_ylim(min(neg_b.min(), 0) - 0.1, pos_b.max() * 1.4)
+            paper = this_root + rf'coworkplayground\figures\\'
+            plt.savefig(self.outdir + 'FigS_LAI_mechanisms.png', dpi=300, bbox_inches='tight')
+            plt.savefig(self.outdir + 'FigS_LAI_mechanisms.pdf', bbox_inches='tight')
+            plt.savefig(paper + 'FigS_LAI_mechanisms.pdf', bbox_inches='tight')
+            plt.close()
+        print('saved FigS_LAI_mechanisms')
 
     def lai_trend_table(self, lai, names=None, outname='Slide_MODIS_LAI_trend_4datasets.csv'):
         ## Sen's slope (% / yr) and MK p of the regional relative change, 2000 to the last year of each dataset

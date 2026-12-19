@@ -566,7 +566,8 @@ class MODIS_Terra_attribution_all(MODIS_Terra_attribution):
     ##   Drought characteristics    SPEI24_mean, SPEI_best_trend
     ##   Drought persistence        MYD_n_events, MYD_max_duration
     ##   Atmospheric demand         VPD_trend (Tmax_trend removed, collinear)
-    ##   Water availability         P_trend, SWE_trend (UA peak SWE, WY2000-2023, mm / decade); SM_trend (TerraClimate
+    ##   Snow                       SWE_pre_trend (2026-12-18: pre-season peak SWE, per-pixel window, mm / decade;
+    ##                              P_trend removed, overlaps the best-scale SPEI trend); SM_trend (TerraClimate
     ##                              soil moisture, GS mean, % of mean / decade) still added to the cache, not used for now
     ##   Precipitation seasonality  monsoon_frac (Jul-Sep share of annual P)
     ##   Disturbance                burn_frac, burn_sev_high (MTBS high-severity burned fraction; fire_freq removed,
@@ -585,21 +586,20 @@ class MODIS_Terra_attribution_all(MODIS_Terra_attribution):
         self.groups = ['Forest', 'Shrub', 'Grass annual', 'Grass perennial', 'Savanna']
         self.drivers_dff = self.outdir + 'drivers_MODIS_Terra_all.df'
         self.name = 'All vegetation'
-        self.cat_dic = {
-            'Drought characteristics': ['SPEI24_mean', 'SPEI_best_trend'],
-            'Drought persistence': ['MYD_n_events', 'MYD_max_duration'],
-            'Atmospheric demand': ['VPD_trend'],   ## 2026-12-17: Tmax_trend out (Spearman 0.89 with VPD_trend, VIF 8.3)
-            'Water availability': ['P_trend', 'SWE_pre_trend'],   ## 2026-12-18: pre-season peak SWE (per-pixel window) replaces the Dec-May peak;   ## 2026-12-17: + peak SWE trend (UA SWE, WY2000-2023); SM_trend left out for now
-            'Precipitation seasonality': ['monsoon_frac'],
-            'Disturbance': ['burn_frac', 'burn_sev_high'],   ## 2026-12-17: fire_freq out (Spearman 0.91 with burn_frac)
-            'Vegetation structure': ['TRE_init', 'SHR_init', 'AFG_init', 'PFG_init'],
-            'Background environment': ['AI', 'elevation'],
+        self.cat_dic = {   ## 2026-12-18: Wen's 5 predictor groups (15 predictors)
+            'Vegetation structure': ['TRE_init', 'SHR_init', 'AFG_init', 'PFG_init'],   ## initial structure / composition
+            'Background environment': ['AI', 'monsoon_frac', 'elevation'],   ## long-term hydroclimate and terrain
+            'Hydroclimatic change': ['VPD_trend', 'SPEI_best_trend', 'SWE_pre_trend'],   ## long-term change of water supply / demand
+            'Drought exposure': ['SPEI24_mean', 'MYD_max_duration', 'MYD_n_events'],   ## drought severity and persistence
+            'Fire disturbance': ['burn_frac', 'burn_sev_high'],
         }
-        self.cat_colors = {'Drought characteristics': '#8C510A', 'Drought persistence': '#BF812D',
-                           'Atmospheric demand': '#D6604D', 'Water availability': '#4393C3',
-                           'Precipitation seasonality': '#80CDC1', 'Disturbance': '#4D4D4D',
-                           'Vegetation structure': '#5AAE61', 'Background environment': '#B8A9C9'}
-        self.dark_cats = ['Drought characteristics', 'Disturbance', 'Vegetation structure', 'Water availability']
+        self.cat_colors = {'Vegetation structure': '#2E7D32', 'Background environment': '#6A4C9C',   ## 2026-12-18: = label colours
+                           'Hydroclimatic change': '#C0392B', 'Drought exposure': '#8C510A',
+                           'Fire disturbance': '#3A3A3A'}
+        self.dark_cats = list(self.cat_colors)   ## all dark: white numbers on every bar segment
+        self.cat_text_colors = {'Vegetation structure': '#2E7D32', 'Background environment': '#6A4C9C',   ## darker, for text
+                                'Hydroclimatic change': '#C0392B', 'Drought exposure': '#8C510A',
+                                'Fire disturbance': '#3A3A3A'}
         self.feat_dic[self.name] = sum(self.cat_dic.values(), [])
         self.labels.update({'SHR_init': 'Shrub cover (2000-2004)', 'monsoon_frac': 'Monsoon rainfall fraction',
                             'SM_trend': 'Soil moisture trend', 'burn_sev_high': 'High-severity burned fraction',
@@ -630,8 +630,8 @@ class MODIS_Terra_attribution_all(MODIS_Terra_attribution):
         if abs(r) > 0.7:
             df['burn_sev_share'] = np.where(df['burn_frac'] > 0,
                                             np.clip(df['burn_sev_high'] / df['burn_frac'].where(df['burn_frac'] > 0), 0, 1), 0)
-            fs = self.cat_dic['Disturbance']
-            self.cat_dic['Disturbance'] = ['burn_sev_share' if x == 'burn_sev_high' else x for x in fs]
+            fs = self.cat_dic['Fire disturbance']
+            self.cat_dic['Fire disturbance'] = ['burn_sev_share' if x == 'burn_sev_high' else x for x in fs]
             self.feat_dic[self.name] = sum(self.cat_dic.values(), [])
             print('-> burn_sev_high replaced by burn_sev_share; Spearman with burn_frac (burned pixels):',
                   round(df.loc[b, 'burn_sev_share'].corr(df.loc[b, 'burn_frac'], method='spearman'), 2))
@@ -672,7 +672,7 @@ class MODIS_Terra_attribution_all(MODIS_Terra_attribution):
         ax.set_yticklabels([cats[k] for k in o], fontsize=fs)
         for i, k in enumerate(o):
             ax.text(v[k] + 0.5, i, f'{v[k]:.0f}', va='center', fontsize=fs - 2)
-        ax.set_xlabel('Share of mean |SHAP| (%)', fontsize=fs)
+        ax.set_xlabel('Relative importance (%)', fontsize=fs)
         ax.tick_params(axis='x', labelsize=fs - 2)
         ax.text(-0.75, 1.02, 'a', transform=ax.transAxes, fontsize=fs + 6, fontweight='bold')
         ax = axs[1]
@@ -690,7 +690,7 @@ class MODIS_Terra_attribution_all(MODIS_Terra_attribution):
         ax.set_yticklabels(sub['set'], fontsize=fs)
         ax.invert_yaxis()
         ax.set_xlim(0, 100)
-        ax.set_xlabel('Share of mean |SHAP| (%)', fontsize=fs)
+        ax.set_xlabel('Relative importance (%)', fontsize=fs)
         ax.tick_params(axis='x', labelsize=fs - 2)
         ax.legend(fontsize=fs - 4, frameon=False, ncol=3, loc='upper center', bbox_to_anchor=(0.45, -0.18))
         ax.text(-0.42, 1.02, 'b', transform=ax.transAxes, fontsize=fs + 6, fontweight='bold')
@@ -744,8 +744,153 @@ class MODIS_Terra_attribution_by_group(MODIS_Terra_attribution_all):
         imp['relative_importance_%'] = imp['mean_abs_SHAP_%']   ## 2026-12-18: same number, named as in the paper
         imp.to_csv(self.outdir + 'attribution_importance_by_group.csv', index=False)
         print(skill.round(3).to_string())
-        self.heatmap(imp, skill)
+        self.heatmap(imp, skill)   ## full 15-predictor heatmap (SI)
+        self.top5_table(imp, skill)   ## 2026-12-18: top-5 table-style heatmap (main)
         pass
+
+    def redraw(self):
+        ## 2026-12-18: figures only, from the saved tables / SHAP (no model fitting)
+        imp = pd.read_csv(self.outdir + 'attribution_importance_by_group.csv')
+        skill = pd.read_csv(self.outdir + 'attribution_skill_by_group.csv')
+        self.heatmap(imp, skill)
+        self.top5_table(imp, skill)
+        self.top5_table(imp, skill, combined=True)   ## 2026-12-18: main figure, a category shares + b heatmap
+        self.category(T.load_df(self.drivers_dff))   ## pooled model: category figure from its saved SHAP
+
+    def top5_table(self, imp, skill, combined=False):
+        ## 2026-12-18 (main figure): heatmap of all predictors, the top 5 of each vegetation group highlighted; rows
+        ##   ordered by the number of groups where they are top 5, then by their largest share; predictor names outside on the left, vegetation groups on top, block-CV R2 below
+        ## top-5 cells coloured by signed relative importance (teal = +, higher driver, stronger greening; brown = -),
+        ##   bold number; other cells light grey with a grey number; periods (cover 2000-2004, AI 2000-2024) in the caption
+        ## output: Fig_attribution_top5_by_group.png / .pdf (+ coworkplayground\figures\Fig_attribution_top5.pdf)
+        from matplotlib.patches import Rectangle
+        from matplotlib.colors import LinearSegmentedColormap, Normalize
+        from matplotlib.cm import ScalarMappable
+        cols = ['Forest', 'Savanna', 'Shrub', 'Grass annual', 'Grass perennial']
+        col_lab = ['Forest', 'Savanna', 'Shrubland', 'Annual grassland', 'Perennial grassland']
+        V = imp.pivot(index='driver', columns='group', values='relative_importance_%').reindex(columns=cols)
+        D = imp.pivot(index='driver', columns='group', values='direction').reindex(columns=cols)
+        top = V.rank(ascending=False, method='first') <= 5
+        n_top = top.sum(axis=1)
+        ## 2026-12-18: all predictors of the model are rows (top-5 cells coloured, the rest grey), ordered by predictor
+        ##   group (Wen's order: vegetation structure, background environment, hydroclimatic change, drought exposure,
+        ##   fire disturbance) and within a group as listed in cat_dic; a wider white gap between groups
+        rows = [f for fs_ in self.cat_dic.values() for f in fs_ if f in V.index]
+        lab = {'TRE_init': 'Initial tree cover', 'SHR_init': 'Initial shrub cover', 'AFG_init': 'Initial annual grass cover',
+               'PFG_init': 'Initial perennial grass cover', 'AI': 'Aridity index', 'elevation': 'Elevation',   ## periods in the caption
+               'monsoon_frac': 'Monsoon rainfall fraction', 'burn_frac': 'Burned fraction',
+               'burn_sev_high': 'High-severity burned fraction', 'SPEI_best_trend': 'SPEI trend at best scale',
+               'VPD_trend': 'VPD trend', 'SPEI24_mean': 'Mean SPEI24', 'SWE_pre_trend': 'Pre-season peak SWE trend',
+               'MYD_n_events': 'Multi-year drought frequency', 'MYD_max_duration': 'Maximum drought duration'}
+        vmax = 25.
+        cmap = LinearSegmentedColormap.from_list('div', ['#A0461F', '#D9A88C', '#F7F2EE', '#8CC5BF', '#2F8C84'])
+        norm = Normalize(-vmax, vmax)
+        ## 2026-12-18: transposed (landscape): vegetation groups = rows, predictors = columns grouped by predictor group
+        nr, nc = len(cols), len(rows)
+        fs = self.fs + 2
+        if combined:   ## 2026-12-18: a = predictor-group shares per vegetation group (per-group models), b = heatmap
+            fig = plt.figure(figsize=(0.62 * nc + 4.5, 0.62 * nr + 9.0))
+            gs = fig.add_gridspec(2, 1, height_ratios=[1, 1.55], hspace=1.0)
+            ax_a = fig.add_subplot(gs[0])
+            ax = fig.add_subplot(gs[1])
+            self.category_bars(ax_a, imp, cols, col_lab, fs)
+        else:
+            fig, ax = plt.subplots(figsize=(0.62 * nc + 4.5, 0.62 * nr + 4.2))
+        for i, g in enumerate(cols):
+            for j, f in enumerate(rows):
+                v = V.loc[f, g]
+                pos = D.loc[f, g] == '+'
+                txt = ('+' if pos else '\u2212') + f'{v:.0f}' if np.isfinite(v) else ''
+                if top.loc[f, g]:
+                    ax.add_patch(Rectangle((j - 0.5, i - 0.5), 1, 1, fc=cmap(norm(v if pos else -v)), ec='white', lw=2.5))
+                    ax.text(j, i, txt, ha='center', va='center', fontsize=fs - 1, fontweight='bold',
+                            color='white' if v >= 15 else '#1F2933')
+                else:   ## outside the top 5: grey number, no colour
+                    ax.add_patch(Rectangle((j - 0.5, i - 0.5), 1, 1, fc='#F4F5F7', ec='white', lw=2.5))
+                    ax.text(j, i, txt, ha='center', va='center', fontsize=fs - 2, color='#9AA5B1')
+        cat_of = {f: c for c, fs_ in self.cat_dic.items() for f in fs_}
+        for j in range(1, nc):   ## wider white gap between predictor groups
+            if cat_of[rows[j]] != cat_of[rows[j - 1]]:
+                ax.plot([j - 0.5, j - 0.5], [-0.5, nr - 0.5], color='white', lw=7, zorder=4, solid_capstyle='butt')
+        ax.set_xlim(-0.5, nc - 0.5)
+        ax.set_ylim(nr - 0.5, -0.5)
+        ax.set_aspect('equal')
+        ax.set_xticks(range(nc))
+        ax.set_xticklabels([lab.get(f, self.labels.get(f, f)) for f in rows], fontsize=fs - 1, rotation=45,
+                           ha='left', rotation_mode='anchor')
+        ax.xaxis.tick_top()
+        for t, f in zip(ax.get_xticklabels(), rows):   ## label colour = predictor group
+            t.set_color(self.cat_text_colors.get(cat_of.get(f), '#1F2933'))
+        ax.set_yticks(range(nr))
+        ax.set_yticklabels([c.replace('\n', ' ') for c in col_lab], fontsize=fs)
+        ax.tick_params(length=0)
+        sk = skill.set_index('group')
+        ax.text(nc - 0.35, -0.75, 'Block-CV R$^2$', ha='left', va='bottom', fontsize=fs - 3, color='#52606D')
+        for i, g in enumerate(cols):
+            ax.text(nc - 0.35, i, f'{sk.loc[g, "R2_block_CV"]:.2f}', ha='left', va='center', fontsize=fs - 2,
+                    color='#52606D')
+        for sp in ax.spines.values():
+            sp.set_visible(False)
+        cax = ax.inset_axes([0.62, -0.13 if combined else -0.2, 0.38, 0.06])   ## horizontal colour bar below the right part
+        cb = fig.colorbar(ScalarMappable(norm=norm, cmap=cmap), cax=cax, orientation='horizontal',
+                          ticks=[-vmax, -15, -5, 5, 15, vmax])
+        cb.ax.set_xticklabels([f'\u2212{vmax:.0f}', '\u221215', '\u22125', '+5', '+15', f'+{vmax:.0f}'])
+        cb.set_label('Relative importance (%)', fontsize=fs - 3)
+        cb.ax.tick_params(labelsize=fs - 4, length=2)
+        cb.outline.set_visible(False)
+        if not combined:   ## combined: the group legend sits above panel a
+            from matplotlib.lines import Line2D
+            hs = [Line2D([], [], ls='none', marker='s', ms=11, color=self.cat_colors[c]) for c in self.cat_dic]
+            leg = ax.legend(hs, list(self.cat_dic), fontsize=fs - 3, frameon=False, ncol=2, loc='upper left',
+                            bbox_to_anchor=(0.0, -0.05), handletextpad=0.3, columnspacing=1.2)
+            for t, c in zip(leg.get_texts(), self.cat_dic):
+                t.set_color(self.cat_text_colors[c])
+        if combined:
+            ax.text(-0.02, 1.0, 'b', transform=ax.transAxes, fontsize=fs + 8, fontweight='bold', ha='right', va='bottom')
+            name, paper = 'Fig_attribution_by_group', 'Fig_attribution.pdf'
+        else:
+            name, paper = 'Fig_attribution_top5_by_group', 'Fig_attribution_top5.pdf'
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            plt.savefig(self.outdir + name + '.png', dpi=300, bbox_inches='tight')
+            plt.savefig(self.outdir + name + '.pdf', bbox_inches='tight')
+            plt.savefig(this_root + rf'coworkplayground\figures\{paper}', bbox_inches='tight')
+        plt.close()
+        print('saved', name)
+
+    def category_bars(self, ax, imp, cols, col_lab, fs):
+        ## 2026-12-18 (panel a): share (%) of each predictor group in each vegetation group's own model (sum of the
+        ##   relative importance of its predictors), 100% stacked bars, same rows / order as the heatmap
+        cats = list(self.cat_dic)
+        cat_of = {f: c for c, fs_ in self.cat_dic.items() for f in fs_}
+        t = imp.assign(cat=imp['driver'].map(cat_of)).groupby(['group', 'cat'])['relative_importance_%'].sum()
+        t = t.unstack().reindex(index=cols, columns=cats).fillna(0)
+        t = t.div(t.sum(axis=1), axis=0) * 100
+        t.to_csv(self.outdir + 'attribution_category_by_group.csv')
+        left = np.zeros(len(cols))
+        for c in cats:
+            x = t[c].values
+            ax.barh(range(len(cols)), x, left=left, color=self.cat_colors[c], edgecolor='white', lw=1.2, height=0.72)
+            for i in range(len(cols)):
+                if x[i] >= 7:
+                    ax.text(left[i] + x[i] / 2, i, f'{x[i]:.0f}', ha='center', va='center', fontsize=fs - 2,
+                            color='white')
+            left += x
+        ax.set_yticks(range(len(cols)))
+        ax.set_yticklabels(col_lab, fontsize=fs)
+        ax.invert_yaxis()
+        ax.set_xlim(0, 100)
+        ax.set_xlabel('Relative importance (%)', fontsize=fs - 1)
+        ax.tick_params(axis='x', labelsize=fs - 3)
+        ax.tick_params(axis='y', length=0)
+        for sp in ['top', 'right', 'left']:
+            ax.spines[sp].set_visible(False)
+        from matplotlib.patches import Patch
+        leg = ax.legend([Patch(color=self.cat_colors[c]) for c in cats], cats, fontsize=fs - 3, frameon=False,
+                        ncol=len(cats), loc='lower left', bbox_to_anchor=(0, 1.02), handlelength=1.2, columnspacing=1.4)
+        for tx, c in zip(leg.get_texts(), cats):
+            tx.set_color(self.cat_text_colors[c])
+        ax.text(-0.02, 1.0, 'a', transform=ax.transAxes, fontsize=fs + 8, fontweight='bold', ha='right', va='bottom')
 
     def heatmap(self, imp, skill):
         from matplotlib.colors import BoundaryNorm
@@ -802,8 +947,9 @@ def main():
     # Elevation_download().run()
     # MTBS_severity_download().run()   ## 2026-12-17
     # MODIS_Terra_attribution().run()   ## (done) 2026-12-16: Forest and Grass perennial models
-    # MODIS_Terra_attribution_all().run()   ## (done) 2026-12-16: pooled model, all vegetation groups
-    MODIS_Terra_attribution_by_group().run()   ## 2026-12-18: one model per vegetation group, importance heatmap
+    # MODIS_Terra_attribution_all().run()   ## (done) 2026-12-16: pooled model, all vegetation groups (2026-12-18: rerun, 15 drivers)
+    # MODIS_Terra_attribution_by_group().run()   ## (done) 2026-12-18: one model per vegetation group, importance heatmap
+    MODIS_Terra_attribution_by_group().redraw()   ## 2026-12-18: figures only (label colours by predictor group)
     pass
 
 
