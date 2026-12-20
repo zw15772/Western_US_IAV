@@ -59,6 +59,7 @@ class MODIS_Terra_fig5():
 
     def run(self):
         d = self.pixels()
+        self.check_caches(d)   ## 2026-12-20: pixel set changed (new vegetation types) -> delete the pixel caches
         arr = self.arrays(d)   ## 2026-12-18: raw pixel x year arrays cached (fig5_arrays.npz), metrics recomputed each run
         P = self.metrics(d, *arr)
         P = P.join(self.attribution(d, arr[0], arr[1], self.vpd_array(d)))   ## 2026-12-18: SPEI + VPD + residual
@@ -372,7 +373,7 @@ class MODIS_Terra_fig5():
                 ii = np.where(X.index.isin(S.index))[0]
                 for j, y in enumerate(yrs):
                     a = {'set': sset, 'group': g, 'year': int(y)}
-                    for c in comps + ['F']:
+                    for c in comps + ['F'] + (['RAP_BGR'] if 'RAP_BGR' in cube else []):   ## 2026-12-19: + bare ground
                         a[c] = wm(cube[c][ii, j], X['area_weight'].values[ii])
                     ann.append(a)
         tab = pd.DataFrame(rows)
@@ -694,6 +695,21 @@ class MODIS_Terra_fig5():
         out = self.per_pixel(d)
         np.savez(f, pix=np.array(list(d.index)), spei=out[0], modis=out[1], tr=out[2], F=out[3])
         return out
+
+    def check_caches(self, d):
+        ## 2026-12-20: all fig5_*.npy / fig5_arrays.npz caches are pixel x year arrays in the order of d; if the pixel
+        ##   set or order differs from the one stored in fig5_arrays.npz (e.g. after the new annual / perennial split),
+        ##   delete them all so that they are rebuilt
+        f = self.outdir + 'fig5_arrays.npz'
+        if not os.path.isfile(f):
+            return
+        keep = [tuple(p) for p in np.load(f, allow_pickle=True)['pix']]
+        if keep == list(d.index):
+            return
+        for fn in os.listdir(self.outdir):
+            if fn.startswith('fig5_') and (fn.endswith('.npy') or fn.endswith('.npz')):
+                os.remove(self.outdir + fn)
+                print('removed cache', fn)
 
     def pixels(self):
         d = T.load_df(self.md_dff)

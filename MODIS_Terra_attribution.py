@@ -185,6 +185,28 @@ class MODIS_Terra_drivers():
         print(df.describe().T.round(3).to_string())
         pass
 
+    def backup_drivers(self):
+        ## 2026-12-20: the pixel set of the five vegetation types changed (MCD12C1 2001-2005 land cover): keep the old
+        ##   driver cache as *_before_lc2001_2005.df and let run() rebuild it for the new pixels
+        if os.path.isfile(self.drivers_dff):
+            dst = self.drivers_dff.replace('.df', '_before_lc2001_2005.df')
+            if os.path.isfile(dst):
+                os.remove(dst)
+            os.rename(self.drivers_dff, dst)
+            print('driver cache moved to', dst)
+
+    def refresh_group5(self):
+        ## 2026-12-20: the vegetation types changed (annual / perennial split from the RAP 1986-1999 mean in
+        ##   MODIS_Terra_megadrought.py); the drivers do not depend on the type, so only the group5 column of the cached
+        ##   drivers table is replaced by the new one of megadrought_SPEI24.df (no rebuild of the drivers)
+        df = T.load_df(self.drivers_dff)
+        mega = T.load_df(self.mega_dff)
+        old = df['group5'].copy()
+        df['group5'] = mega['group5'].reindex(df.index).fillna('')
+        print('group5 refreshed | pixels changed:', int((old != df['group5']).sum()), 'of', len(df))
+        print(pd.crosstab(old, df['group5']).to_string())
+        T.save_df(df, self.drivers_dff)
+
     def build(self):
         mega = T.load_df(self.mega_dff)
         d = mega[mega['megadrought'] & mega['group5'].isin(self.groups)]
@@ -949,7 +971,14 @@ def main():
     # MODIS_Terra_attribution().run()   ## (done) 2026-12-16: Forest and Grass perennial models
     # MODIS_Terra_attribution_all().run()   ## (done) 2026-12-16: pooled model, all vegetation groups (2026-12-18: rerun, 15 drivers)
     # MODIS_Terra_attribution_by_group().run()   ## (done) 2026-12-18: one model per vegetation group, importance heatmap
-    MODIS_Terra_attribution_by_group().redraw()   ## 2026-12-18: figures only (label colours by predictor group)
+    # MODIS_Terra_attribution_by_group().redraw()   ## 2026-12-18: figures only (label colours by predictor group)
+    ## 2026-12-20: new vegetation types (RAP 1986-1999 split) -> refresh group5, refit the pooled and per-group
+    ##   models, redraw the figures
+    # MODIS_Terra_attribution_all().refresh_group5()   ## (done) 2026-12-20: RAP 1986-1999 split
+    MODIS_Terra_attribution_all().backup_drivers()   ## 2026-12-20: MCD12C1 2001-2005 land cover -> rebuild the drivers
+    MODIS_Terra_attribution_all().run()
+    MODIS_Terra_attribution_by_group().run()
+    MODIS_Terra_attribution_by_group().redraw()
     pass
 
 

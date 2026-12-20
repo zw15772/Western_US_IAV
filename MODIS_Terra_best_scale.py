@@ -23,6 +23,10 @@ class MODIS_Terra_best_scale(Figure3):
         self.table_dir = self.outdir
         self.years = np.arange(2000, 2025)
         self.min_year = 15
+        ## 2026-12-20: annual / perennial split from the pre-drought RAP mean (AFG > PFG over 1986-1999), same as
+        ##   MODIS_Terra_megadrought.py
+        self.herb_years = (1986, 1999)
+        self._herb_dic = None
         self.scale_set_dic = {
             '16scales': [f'SPEI{s:02d}' for s in range(3, 49, 3)],
             '6scales': ['SPEI03', 'SPEI06', 'SPEI12', 'SPEI24', 'SPEI36', 'SPEI48'],
@@ -33,6 +37,9 @@ class MODIS_Terra_best_scale(Figure3):
         df = T.load_df(self.gs_dir + 'GS_MODIS_Terra.df')
         info = T.load_df(self.gs_dir + 'growing_season_MODIS_Terra.df')[['lon', 'lat', 'area_weight',
                                                                          'landcover_type']]
+        ## 2026-12-20: land cover from the MCD12C1 2001-2005 mode, as MODIS_Terra_megadrought.py
+        from MODIS_Terra_megadrought import landcover_2001_2005
+        info['landcover_type'] = landcover_2001_2005(info.index)[0]
         R16, n_pair = self.correlation(df, info, self.scale_set_dic['16scales'])
         for set_name, scales in self.scale_set_dic.items():
             self.scales = scales
