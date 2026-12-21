@@ -46,6 +46,10 @@ class MODIS_Terra_fig5():
         ## 2026-12-19: TerraClimate monthly precipitation (mm), Jan 1958 - Dec 2024, 0.05 deg dic
         self.ppt_dir = data_root + rf'TerraClimate\ppt\dic\\'
         ## 2026-12-19: MTBS burned fraction per year (year x row x col, 1984-2024, 0.05 deg), from MTBS_processing.py
+        ## 2026-12-20: trajectory classes, delta = k x SD of the 1986-1999 annual cover (k = 0.5 main, 0.25 / 1 SI)
+        self.traj_k = [0.25, 0.5, 1.0]
+        self.traj_classes = ['Incomplete recovery', 'Recovery to baseline', 'Recovery beyond baseline',
+                             'Expansion without initial decline', 'Other trajectories']
         self.mtbs_npy = result_root + rf'\Dataframe\MTBS\burn_frac_1984_2024.npy'
         self.rap_dff = result_root + rf'Dataframe\RAP\RAP_cover.df'
         self.groups = ['Shrub', 'Grass annual', 'Grass perennial']
@@ -327,6 +331,36 @@ class MODIS_Terra_fig5():
         for c in comps:
             k = c.replace('RAP_', '')
             X[f'd{k}'] = np.nanmean(cube[c][:, late], axis=1) - np.nanmean(cube[c][:, early], axis=1)
+        ## 2026-12-20: cover trajectory classes (recovery vs expansion beyond the pre-megadrought level), per pixel,
+        ##   for total cover F and each plant group; initial = mean 2000-2004 - mean 1986-1999, net = mean 2020-2024 -
+        ##   mean 1986-1999 (pp); delta = k x SD of the pixel's annual cover 1986-1999 (k = 0.25, 0.5 (main), 1):
+        ##   Incomplete recovery              initial < -delta, net < -delta
+        ##   Recovery to baseline             initial < -delta, |net| <= delta
+        ##   Recovery beyond baseline         initial < -delta, net > delta
+        ##   Expansion without initial decline   initial >= -delta, net > delta
+        ##   Other trajectories               initial >= -delta, net <= delta
+        ##   (recovery only where an initial decline happened)
+        for c in comps + ['F']:
+            k_ = c.replace('RAP_', '')
+            v_pre = cube[c][:, pre]
+            ini = np.nanmean(cube[c][:, early], axis=1) - np.nanmean(v_pre, axis=1)
+            net = np.nanmean(cube[c][:, late], axis=1) - np.nanmean(v_pre, axis=1)
+            sd = np.nanstd(v_pre, axis=1, ddof=1)
+            X[f'ini_{k_}'] = ini
+            X[f'net_{k_}'] = net
+            X[f'sdpre_{k_}'] = sd
+            for kk in self.traj_k:
+                dl = kk * sd
+                cls = np.where(ini < -dl,
+                               np.where(net < -dl, 'Incomplete recovery',
+                                        np.where(net > dl, 'Recovery beyond baseline', 'Recovery to baseline')),
+                               np.where(net > dl, 'Expansion without initial decline', 'Other trajectories'))
+                cls = np.where(np.isfinite(ini) & np.isfinite(net) & np.isfinite(sd), cls, '')
+                X[f'traj_{k_}_{kk}'] = cls
+        if 'RAP_BGR' in cube:   ## 2026-12-20: initial / net change of bare ground too (no trajectory classes)
+            v_pre = cube['RAP_BGR'][:, pre]
+            X['ini_BGR'] = np.nanmean(cube['RAP_BGR'][:, early], axis=1) - np.nanmean(v_pre, axis=1)
+            X['net_BGR'] = np.nanmean(cube['RAP_BGR'][:, late], axis=1) - np.nanmean(v_pre, axis=1)
         herb_e = np.nanmean(cube['RAP_AFG'][:, early], axis=1) + np.nanmean(cube['RAP_PFG'][:, early], axis=1)
         herb_l = np.nanmean(cube['RAP_AFG'][:, late], axis=1) + np.nanmean(cube['RAP_PFG'][:, late], axis=1)
         X['afg_share_early'] = np.nanmean(cube['RAP_AFG'][:, early], axis=1) / herb_e * 100
@@ -378,8 +412,67 @@ class MODIS_Terra_fig5():
                     ann.append(a)
         tab = pd.DataFrame(rows)
         tab.to_csv(self.outdir + 'fig5_tests_summary.csv', index=False)
+        ## 2026-12-20: area % of each trajectory class (set x group x variable x k) -> fig5_trajectory.csv
+        trows = []
+        for sset in ['greening', 'weak', 'all']:   ## 2026-12-20: + all shrub / grass pixels (SI, no selection on LAI)
+            Q = X[X['greening']] if sset == 'greening' else (X if sset == 'all' else X[X['LAI_GS_trend_rel'].abs() <= self.greening_thr])
+            for g in self.groups:
+                S = Q[Q['group5'] == g]
+                for c in comps + ['F']:
+                    k_ = c.replace('RAP_', '')
+                    for kk in self.traj_k:
+                        col = S[f'traj_{k_}_{kk}']
+                        ok = col != ''
+                        w = S['area_weight'][ok]
+                        for cl in self.traj_classes:
+                            trows.append({'set': sset, 'group': g, 'variable': k_, 'k': kk, 'class': cl,
+                                          'area_%': w[col[ok] == cl].sum() / w.sum() * 100 if w.sum() > 0 else np.nan,
+                                          'n_pix': int(ok.sum())})
+        tt = pd.DataFrame(trows)
+        tt.to_csv(self.outdir + 'fig5_trajectory.csv', index=False)
+        self.period_change_summary(X)   ## 2026-12-20: Fig. 5c bars
+        print(tt[(tt['set'] == 'greening') & (tt['k'] == 0.5)].pivot_table(index=['variable', 'group'],
+                                                                           columns='class', values='area_%')
+              .round(1).to_string())
         pd.DataFrame(ann).to_csv(self.outdir + 'fig5_tests_annual.csv', index=False)
         print(tab.round(2).T.to_string())
+
+    def period_change_summary(self, X, n_boot=1000):
+        ## 2026-12-20: Fig. 5c, area-weighted mean initial change (2000-2004 - 1986-1999) and net change (2020-2024 -
+        ##   1986-1999) of total cover F and each plant group (% cover), per pixel set and vegetation type; 95 % CI from
+        ##   a 1 deg x 1 deg block bootstrap
+        ## output: fig5_period_change.csv (set, group, variable, metric, mean, lo95, hi95, n_pix)
+        rng = np.random.default_rng(0)
+        vars_ = [v for v in ['F', 'TRE', 'SHR', 'AFG', 'PFG', 'BGR'] if f'ini_{v}' in X.columns]
+        rows = []
+        for sset in ['greening', 'weak', 'all']:   ## 2026-12-20: + all shrub / grass pixels (SI, no selection on LAI)
+            Q = X[X['greening']] if sset == 'greening' else (X if sset == 'all' else X[X['LAI_GS_trend_rel'].abs() <= self.greening_thr])
+            for g in self.groups:
+                S = Q[Q['group5'] == g]
+                if len(S) < 10:
+                    continue
+                blk = (np.floor(S['lat']).astype(int).astype(str) + '_' +
+                       np.floor(S['lon']).astype(int).astype(str)).values
+                ub, inv = np.unique(blk, return_inverse=True)
+                members = [np.where(inv == u)[0] for u in range(len(ub))]
+                w = S['area_weight'].values
+                for v in vars_:
+                    for metric in ['ini', 'net']:
+                        a = S[f'{metric}_{v}'].values.astype(float)
+                        ok = np.isfinite(a)
+                        mean0 = np.average(a[ok], weights=w[ok])
+                        bs = []
+                        for _ in range(n_boot):
+                            sel = np.concatenate([members[k] for k in rng.integers(0, len(ub), len(ub))])
+                            sel = sel[ok[sel]]
+                            bs.append(np.average(a[sel], weights=w[sel]))
+                        rows.append({'set': sset, 'group': g, 'variable': v, 'metric': metric, 'mean': mean0,
+                                     'lo95': np.percentile(bs, 2.5), 'hi95': np.percentile(bs, 97.5),
+                                     'n_pix': int(ok.sum())})
+        tab = pd.DataFrame(rows)
+        tab.to_csv(self.outdir + 'fig5_period_change.csv', index=False)
+        print(tab[tab['set'] == 'greening'].pivot_table(index=['group', 'variable'], columns='metric',
+                                                        values='mean').round(2).to_string())
 
     def precip_wy(self, d):
         ## 2026-12-19: water-year precipitation (mm) of year t = Oct (t-1) - Sep (t), 1982-2024, cached (fig5_pwy.npy)
