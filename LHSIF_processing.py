@@ -355,6 +355,143 @@ class LHSIF_GS_time_series(LHSIF_base):
             plt.close()
 
 
+class GOME2B_SIF(LHSIF_base):
+    ## 2026-12-20: GOME-2 SIF, KNMI SIFTER v3 monthly means (TEMIS), direct retrieval (independent of MODIS, and not
+    ##   GOME-2A, the LHSIF benchmark), to check whether the post-2019 LHSIF decline is real
+    ## data : Data\GOME2_SIF\tif\GOME2B_SIF{YYYY}.zip (Wen, downloaded by hand), one nc per month inside
+    ##        (GOME2B_SIF{YYYY}_{MM}.nc): global 0.5 deg (lat -89.75..89.75 ascending, lon -179.75..179.75),
+    ##        variable SIF (W/m2/sr/nm; stored here x 1000 = mW/m2/sr/nm); already filtered by KNMI (cloud fraction
+    ##        < 0.3, SZA and VZA < 80, autocorrelation of fit residual < 0.2); GOME-2B 2012-11 ... 2023, GOME-2C 2019-2024
+    ## steps: 1 clip: every monthly nc straight from the zip -> clip_tif\{sat}\SIF_YYYYMM.tif (western US box,
+    ##          0.5 deg grid kept)
+    ##        2 resample: -> GIMMS4g 0.05 deg grid (nearest: each 0.05 deg pixel takes the value of its 0.5 deg cell)
+    ##        3 tif_to_dic: -> dic\{sat}\ (one value per month, Jan first year ... Dec last year, missing = NaN)
+    ##        4 box_series: study-box monthly mean -> Result\Dataframe\GOME2_SIF\inspect\ (first look vs LHSIF)
+    def __init__(self):
+        super().__init__()
+        self.sat = 'GOME2B'
+        self.dic_year_list = list(range(2013, 2024))   ## 2012 has only Nov-Dec
+        self.set_dirs()
+
+    def set_dirs(self):
+        self.datadir = data_root + rf'GOME2_SIF\\'
+        self.zipdir = self.datadir + rf'tif\\'   ## the zips sit in tif\
+        self.clipdir = self.datadir + rf'clip_tif\{self.sat}\\'
+        self.resdir = self.datadir + rf'resample\{self.sat}\\'
+        self.dicdir = self.datadir + rf'dic\{self.sat}\\'
+        self.tmpdir = self.datadir + rf'nc\\'
+        self.outdir = result_root + rf'\Dataframe\GOME2_SIF\inspect\\'
+        for dd in [self.clipdir, self.resdir, self.dicdir, self.tmpdir, self.outdir]:
+            T.mk_dir(dd, force=True)
+
+    def run(self):
+        self.clip()
+        self.resample()
+        self.tif_to_dic()
+        self.box_series()
+
+    def clip(self):
+        import zipfile
+        import xarray as xr
+        lon0, lat1, lon1, lat0 = self.projwin
+        zips = sorted([x for x in os.listdir(self.zipdir) if x.startswith(self.sat) and x.endswith('.zip')])
+        for zf in tqdm(zips, desc=f'clip {self.sat}'):
+            with zipfile.ZipFile(self.zipdir + zf) as z:
+                for name in z.namelist():
+                    if not name.endswith('.nc'):
+                        continue
+                    ym = name.replace('.nc', '').split('SIF')[-1].replace('_', '')   ## GOME2B_SIF2013_01.nc -> 201301
+                    out = self.clipdir + f'SIF_{ym}.tif'
+                    if os.path.isfile(out):
+                        continue
+                    tmp = z.extract(name, self.tmpdir)
+                    ds = xr.open_dataset(tmp)
+                    da = ds['SIF'].sortby('lat', ascending=False).sortby('lon')
+                    da = da.sel(lat=slice(lat1, lat0), lon=slice(lon0, lon1))
+                    arr = np.array(da.values, dtype=float) * 1000.   ## mW/m2/sr/nm
+                    arr[~np.isfinite(arr) | (np.abs(arr) > 1e3)] = np.nan
+                    lats = da['lat'].values
+                    lons = da['lon'].values
+                    dx = float(np.median(np.diff(lons)))
+                    dy = float(np.median(np.diff(lats)))   ## negative (north to south)
+                    ds.close()
+                    os.remove(tmp)
+                    ToRaster().array2raster(out, float(lons[0]) - dx / 2, float(lats[0]) - dy / 2, dx, dy, arr)
+
+    def resample(self):
+        ref = gdal.Open(data_root + rf'\GIMMS4g\MVC\\198201.tif')
+        gt = ref.GetGeoTransform()
+        bounds = (gt[0], gt[3] + gt[5] * ref.RasterYSize, gt[0] + gt[1] * ref.RasterXSize, gt[3])
+        ref = None
+        for f in tqdm(T.listdir(self.clipdir), desc=f'resample {self.sat}'):
+            if not f.endswith('.tif') or os.path.isfile(self.resdir + f):
+                continue
+            gdal.Warp(self.resdir + f, self.clipdir + f, outputBounds=bounds, xRes=gt[1], yRes=abs(gt[5]),
+                      dstSRS='EPSG:4326', resampleAlg='near', dstNodata=-999999)
+
+    def tif_to_dic(self):
+        ## as LHSIF_tif_to_dic: one value per month Jan(first year) ... Dec(last year), missing month = NaN map
+        all_array, shape, missing = [], None, []
+        for y in self.dic_year_list:
+            for m in range(1, 13):
+                f = self.resdir + f'SIF_{y}{m:02d}.tif'
+                if not os.path.isfile(f):
+                    missing.append(f'{y}{m:02d}')
+                    all_array.append(None)
+                    continue
+                array, originX, originY, pixelWidth, pixelHeight = ToRaster().raster2array(f)
+                array = np.array(array, dtype=float)
+                array[array < -100] = np.nan
+                shape = array.shape
+                all_array.append(array)
+        print(self.sat, 'months:', len(all_array), '| missing (NaN):', missing)
+        all_array = np.stack([a if a is not None else np.full(shape, np.nan) for a in all_array], axis=-1)
+        row, col = shape
+        temp_dic = {}
+        flag = 0
+        for r in tqdm(range(row), desc='output...'):
+            for c in range(col):
+                flag += 1
+                temp_dic[(r, c)] = all_array[r, c]
+                if flag % 10000 == 0:
+                    np.save(self.dicdir + rf'per_pix_dic_%03d' % (flag / 10000), temp_dic)
+                    temp_dic = {}
+        np.save(self.dicdir + rf'per_pix_dic_%03d' % 0, temp_dic)
+
+    def box_series(self):
+        ## study-box monthly mean of the clipped 0.5 deg tifs and the summer (Jul-Oct) mean per year (first look)
+        lon0, lon1, lat0, lat1 = self.study_box
+        result = []
+        for f in sorted(T.listdir(self.clipdir)):
+            if not f.endswith('.tif'):
+                continue
+            arr, originX, originY, pixelWidth, pixelHeight = ToRaster().raster2array(self.clipdir + f)
+            arr = np.array(arr, dtype=float)
+            arr[arr < -100] = np.nan
+            c0 = int(round((lon0 - originX) / pixelWidth))
+            c1 = int(round((lon1 - originX) / pixelWidth))
+            r0 = int(round((lat1 - originY) / pixelHeight))
+            r1 = int(round((lat0 - originY) / pixelHeight))
+            ym = f[4:10]
+            result.append({'year': int(ym[:4]), 'month': int(ym[4:]),
+                           'SIF': np.nanmean(arr[max(r0, 0):r1, max(c0, 0):c1])})
+        df = pd.DataFrame(result)
+        outf = self.outdir + f'{self.sat}_study_box_monthly_mean.df'
+        T.save_df(df, outf)
+        T.df_to_excel(df, outf)
+        print(self.sat, 'summer (Jul-Oct) mean, mW/m2/sr/nm')
+        print(df[df['month'].isin(self.summer)].groupby('year')['SIF'].mean().round(4).to_string())
+
+
+class GOME2C_SIF(GOME2B_SIF):
+    ## 2026-12-20: as GOME2B_SIF, for GOME-2C (2019-2024), same SIFTER v3 product; zips GOME2C_SIF{YYYY}.zip
+    def __init__(self):
+        LHSIF_base.__init__(self)
+        self.sat = 'GOME2C'
+        self.dic_year_list = list(range(2019, 2025))
+        self.set_dirs()
+
+
 def main():
     # LHSIF_download().run()    ## 1: download the 30 zips (~6.1 GB) to Data\LHSIF\zip\
     # LHSIF_clip().run()      ## 2: clip every monthly tif to the western US box -> Data\LHSIF\clip_tif\
@@ -362,7 +499,10 @@ def main():
     # LHSIF_resample().run()  ## 4: -> GIMMS4g 0.05 deg grid, Data\LHSIF\resample\
     # LHSIF_tif_to_dic().run()   ## 5: -> Data\LHSIF\dic\ (348 months, 1996-2024)
     ## 6: growing_season_extraction.py, GS_SIF_LHSIF().run() -> GS_LHSIF{WIN}.df
-    LHSIF_GS_time_series().run()   ## 7: growing-season SIF time series -> {R2}\02_vegetation\LHSIF\
+    # LHSIF_GS_time_series().run()   ## 7: growing-season SIF time series -> {R2}\02_vegetation\LHSIF\
+    ## 2026-12-20: independent SIF checks of the post-2019 LHSIF decline (download -> inspect first)
+    GOME2B_SIF().run()   ## SIFTER v3 monthly, from Wen's zips in Data\GOME2_SIF\tif\
+    GOME2C_SIF().run()
 
 
 if __name__ == '__main__':

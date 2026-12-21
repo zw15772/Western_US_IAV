@@ -60,6 +60,8 @@ class MODIS_Terra_slides(Slide_figure):
         self.fig5()   ## 2026-12-19: Fig. 5, greening pixels (a cover share, b cover heatmap, c initial / net cover change, d trajectory classes)
         self.fig_cover_timeseries_SI()   ## 2026-12-20: SI, RAP cover anomaly time series (former Fig. 5c)
         self.fig_trajectory_SI()   ## 2026-12-20: SI, trajectory classes for delta 0.25 / 0.5 / 1 SD, greening vs all pixels
+        self.fig_trajectory_heatmap_SI()   ## 2026-12-20: SI, trajectory heat maps (LAI vs cover), formerly Fig. 5d
+        self.fig_lai_products_SI()   ## 2026-12-20: SI, LAI changes of SNU / GLOBMAP / GIMMS, common windows
         self.fig_greening_attribution()   ## 2026-12-19: greening attribution (run MODIS_Terra_fig5.py first)
         self.lai_spei_overview()   ## 2026-12-19: Fig. 2, area % as bar charts inside the maps (no % in the legends)
         self.lai_spei_overview(sig=True)   ## 2026-12-19: SI version, classes by significance (p < 0.05)
@@ -1150,7 +1152,7 @@ class MODIS_Terra_slides(Slide_figure):
             ##   dropped)
             ## 2026-12-20: row 3 = d, cover trajectory classes (recovery vs expansion beyond the pre-megadrought level)
             fig = plt.figure(figsize=(19, 17))
-            gsp = fig.add_gridspec(3, 2, width_ratios=[1, 1.2], height_ratios=[0.8, 0.75, 0.5], wspace=0.45,
+            gsp = fig.add_gridspec(3, 2, width_ratios=[1, 1.2], height_ratios=[0.8, 0.75, 0.55], wspace=0.45,
                                    hspace=0.55)
             ## b (2026-12-18, drawn second): share (%) of the LAI trend from cover expansion vs within-cover greening,
             ##   100% horizontal bars, rows as the heatmap
@@ -1233,7 +1235,7 @@ class MODIS_Terra_slides(Slide_figure):
             vars_c = [('F', 'Total'), ('TRE', 'Tree'), ('SHR', 'Shrub'), ('AFG', 'Annual\ngrass'),
                       ('PFG', 'Perennial\ngrass'), ('BGR', 'Bare\nground')]
             vars_c = [v for v in vars_c if v[0] in set(pc['variable'])]
-            mcol = {'ini': ('Initial change (2000\u20132004)', '#D7B98E'), 'net': ('Net change (2020\u20132024)', '#4F7F6A')}
+            mcol = {'ini': ('Initial change (2000\u20132004)', '#D7B98E'), 'net': ('Long-term change (2020\u20132024)', '#4F7F6A')}
             vlab = {'Shrub': 'Shrubland', 'Grass annual': 'Annual grassland', 'Grass perennial': 'Perennial grassland'}
             sub = gsp[1, :].subgridspec(1, len(groups[:-1]), wspace=0.22)
             xx = np.arange(len(vars_c))
@@ -1266,38 +1268,34 @@ class MODIS_Terra_slides(Slide_figure):
                 if k == 1:
                     ax.legend(frameon=False, fontsize=fs, loc='upper center', bbox_to_anchor=(0.5, -0.2), ncol=2,
                               handlelength=1.4, columnspacing=2)
-            ## d (2026-12-20) area % of the total-cover trajectory classes of the greening pixels (fig5_trajectory.csv,
-            ##   MODIS_Terra_fig5.expansion_tests): initial = 2000-2004 - 1986-1999, net = 2020-2024 - 1986-1999, delta =
-            ##   0.5 SD of the 1986-1999 annual cover (0.25 / 1 SD in the SI); 100 % stacked horizontal bars
-            ax = fig.add_subplot(gsp[2, :])
-            tj = pd.read_csv(f5 + 'fig5_trajectory.csv')
-            tj = tj[(tj['set'] == 'greening') & (tj['variable'] == 'F') & (tj['k'] == 0.5)]
-            tcls = [('Incomplete recovery', '#8C6D46'), ('Recovery to baseline', '#E3C567'),
-                    ('Recovery beyond baseline', '#8CC084'), ('Expansion without initial decline', '#2F6B45'),
-                    ('Other trajectories', '#D9D9D9')]
-            rows_d = groups[:-1]
-            rlab_d = ['Shrubland', 'Annual grassland', 'Perennial grassland']
-            yd = np.arange(len(rows_d))[::-1]
-            left = np.zeros(len(rows_d))
-            for cl, col_ in tcls:
-                v = np.array([tj[(tj['group'] == g) & (tj['class'] == cl)]['area_%'].sum() for g in rows_d])
-                ax.barh(yd, v, left=left, height=0.62, color=col_, edgecolor='white', lw=1, label=cl)
-                for yy, l0, vv in zip(yd, left, v):
-                    if vv >= 6:
-                        ax.text(l0 + vv / 2, yy, f'{vv:.0f}', ha='center', va='center', fontsize=fs - 3,
-                                color='white' if col_ in ('#8C6D46', '#2F6B45') else '#1F2933')
-                left += v
-            ax.set_yticks(yd)
-            ax.set_yticklabels(rlab_d, fontsize=fs - 1, color='#1F2933')
-            ax.set_xlim(0, 100)
-            ax.set_xlabel('Area of greening pixels (%)', fontsize=fs - 2)
-            ax.tick_params(axis='x', labelsize=fs - 4)
-            ax.tick_params(axis='y', length=0)
-            ax.spines[['top', 'right', 'left']].set_visible(False)
-            ax.legend(frameon=False, fontsize=fs, loc='upper center', bbox_to_anchor=(0.5, -0.3), ncol=3,
-                      handlelength=1.2, columnspacing=1.2)
-            ax.annotate('d', xy=(0, 1), xycoords='axes fraction', xytext=(-230, 10), textcoords='offset points',
-                        fontsize=fs + 6, fontweight='bold', va='bottom')
+            ## d (2026-12-20, Wen: drawn like c) change in growing-season LAI of the greening pixels relative to
+            ##   1986-1999 (% of the 1986-1999 mean), SNU LAI (1982-2024), one panel per vegetation type: initial change
+            ##   (2000-2004) and net change (2020-2024); ratio of area-weighted means, error bars = 95 % CI of a 1 deg
+            ##   block bootstrap (fig5_period_change.csv); the trajectory-class heat maps go to the SI
+            ##   (fig_trajectory_heatmap_SI)
+            sub = gsp[2, :].subgridspec(1, len(groups[:-1]), wspace=0.22)
+            for k, g in enumerate(groups[:-1]):
+                ax = fig.add_subplot(sub[0, k])
+                ax.axhline(0, color='#555555', lw=1)
+                for j, (m, (mlab, mc)) in enumerate(mcol.items()):
+                    r_ = pc[(pc['group'] == g) & (pc['variable'] == 'LAI_SNU') & (pc['metric'] == m)]
+                    if not len(r_):
+                        continue
+                    mu, lo, hi = r_[['mean', 'lo95', 'hi95']].values[0]
+                    xb = (j - 0.5) * bw
+                    ax.bar(xb, mu, bw, color=mc, edgecolor='#1A1A1A', lw=1.2, zorder=2)
+                    ax.errorbar(xb, mu, yerr=[[mu - lo], [hi - mu]], color='#333333', capsize=3, lw=1.1, zorder=3)
+                ax.set_xticks([0])
+                ax.set_xticklabels(['Growing-season LAI'], fontsize=fs - 5)
+                ax.set_xlim(-1.2, 1.2)
+                ax.tick_params(axis='x', length=0)
+                ax.tick_params(axis='y', labelsize=fs - 4)
+                ax.spines[['top', 'right']].set_visible(False)
+                ax.set_title(vlab[g], fontsize=fs, loc='left', color='#2E5E3E', fontweight='bold')
+                if k == 0:
+                    ax.set_ylabel('Change in LAI relative\nto 1986\u20131999 (%)', fontsize=fs - 1)
+                    ax.annotate('d', xy=(0, 1), xycoords='axes fraction', xytext=(-110, 22), textcoords='offset points',
+                                fontsize=fs + 6, fontweight='bold', va='bottom')
             paper = this_root + rf'coworkplayground\figures\\'
             plt.savefig(self.outdir + 'Fig5_maintain_LAI.png', dpi=300, bbox_inches='tight')
             plt.savefig(self.outdir + 'Fig5_maintain_LAI.pdf', bbox_inches='tight')
@@ -1362,9 +1360,9 @@ class MODIS_Terra_slides(Slide_figure):
         tj = tj[tj['variable'] == 'F']
         groups = ['Shrub', 'Grass annual', 'Grass perennial']
         rlab = ['Shrubland', 'Annual grassland', 'Perennial grassland']
-        tcls = [('Incomplete recovery', '#8C6D46'), ('Recovery to baseline', '#E3C567'),
-                ('Recovery beyond baseline', '#8CC084'), ('Expansion without initial decline', '#2F6B45'),
-                ('Other trajectories', '#D9D9D9')]
+        ## 2026-12-20: six classes, ordered by the net outcome (below / at / above the 1986-1999 level)
+        tcls = [('Incomplete recovery', '#8C6D46'), ('Late loss', '#E08A3C'), ('Recovery', '#E3C567'),
+                ('Stable', '#D9D9D9'), ('Recovery with net gain', '#8CC084'), ('Gain without initial loss', '#2F6B45')]
         ks = [0.25, 0.5, 1.0]
         sets = [('greening', 'Greening pixels'), ('all', 'All shrubland and grassland pixels')]
         fs = self.map_fs + 2
@@ -1387,8 +1385,8 @@ class MODIS_Terra_slides(Slide_figure):
                                         color='white' if col_ in ('#8C6D46', '#2F6B45') else '#1F2933')
                         left += v
                     for yy, g in zip(yd, groups):
-                        above = t[(t['group'] == g) & t['class'].isin(['Recovery beyond baseline',
-                                                                     'Expansion without initial decline'])]['area_%'].sum()
+                        above = t[(t['group'] == g) & t['class'].isin(['Recovery with net gain',
+                                                                     'Gain without initial loss'])]['area_%'].sum()
                         ax.text(102, yy, f'{above:.0f}%', ha='left', va='center', fontsize=fs - 3,
                                 color='#2F6B45', fontweight='bold')
                     ax.set_yticks(yd)
@@ -1412,6 +1410,127 @@ class MODIS_Terra_slides(Slide_figure):
             plt.savefig(paper + 'FigS_trajectory_sensitivity.pdf', bbox_inches='tight')
             plt.close()
         print('saved FigS_trajectory_sensitivity')
+
+    def fig_trajectory_heatmap_SI(self):
+        ## 2026-12-20: SI figure (formerly Fig. 5d), trajectory classes of the greening pixels as 2 x 3 heat maps,
+        ##   SNU LAI and total cover, delta = 0.5 SD (fig5_trajectory.csv)
+        ## output: FigS_trajectory_heatmap.png / .pdf (+ coworkplayground\figures\FigS_trajectory_heatmap.pdf)
+        f5 = this_root + rf'Result2\03_response\MODIS_Terra_fig5\\'
+        groups = ['Shrub', 'Grass annual', 'Grass perennial', 'other']
+        fs = self.map_fs + 2
+        with plt.rc_context(self.font):
+            fig = plt.figure(figsize=(17, 7))
+            sub = fig.add_gridspec(2, 3, wspace=0.12, hspace=0.32)
+            ## (2026-12-20, Wen: recovery and expansion of leaf area and vegetation cover) trajectory classes of the
+            ##   greening pixels as 2 x 3 heat maps: rows = initial change 2000-2004 vs 1986-1999 (decline < -delta /
+            ##   no decline), columns = net change 2020-2024 vs 1986-1999 (below -delta / within +-delta / above
+            ##   delta), cell = area % (delta = 0.5 SD of each variable's own 1986-1999 annual values); panel rows =
+            ##   GS LAI of SNU (1982-2024) and total vegetation cover (RAP), panel columns = vegetation types; the area
+            ##   above the baseline (right column) is written above each map (fig5_trajectory.csv)
+            import matplotlib as mpl
+            tj = pd.read_csv(f5 + 'fig5_trajectory.csv')
+            tj = tj[(tj['set'] == 'greening') & (tj['k'] == 0.5)]
+            grid_cls = [['Incomplete recovery', 'Recovery', 'Recovery with net gain'],
+                        ['Late loss', 'Stable', 'Gain without initial loss']]
+            rows_d = groups[:-1]
+            rlab_d = ['Shrubland', 'Annual grassland', 'Perennial grassland']
+            vars_d = [('LAI_SNU', 'LAI'), ('F', 'Cover')]
+            cmap_d = mpl.colors.LinearSegmentedColormap.from_list('d', ['#FFFFFF', '#CFE3D4', '#6FA585', '#1F5A3D'])
+            norm_d = mpl.colors.Normalize(0, 60)
+
+            for j, (v, vl) in enumerate(vars_d):
+                for i, g in enumerate(rows_d):
+                    ax = fig.add_subplot(sub[j, i])
+                    t = tj[(tj['group'] == g) & (tj['variable'] == v)]
+                    M = np.array([[t[t['class'] == cl]['area_%'].sum() for cl in row] for row in grid_cls])
+                    ax.imshow(M, cmap=cmap_d, norm=norm_d, aspect='auto')
+                    for a in range(2):
+                        for b in range(3):
+                            ax.text(b, a, f'{M[a, b]:.0f}', ha='center', va='center', fontsize=fs - 2,
+                                    color='white' if M[a, b] > 35 else '#1F2933')
+                    ax.set_xticks(np.arange(3.5) - 0.5, minor=True)
+                    ax.set_yticks(np.arange(2.5) - 0.5, minor=True)
+                    ax.grid(which='minor', color='white', lw=2.5)
+                    ax.tick_params(which='both', length=0)
+                    for sp in ax.spines.values():
+                        sp.set_visible(False)
+                    ax.set_xticks(range(3))
+                    ax.set_xticklabels(['Below\nbaseline', 'Near\nbaseline', 'Above\nbaseline'] if j == 1 else [], fontsize=fs - 4)
+                    ax.set_yticks(range(2))
+                    ax.set_yticklabels(['Decline', 'No decline'] if i == 0 else [], fontsize=fs - 4)
+                    ax.text(1, 1.0, f'{M[:, 2].sum():.0f}% above baseline', transform=ax.transAxes, ha='right', va='bottom', fontsize=fs - 5, color='#2F6B45')
+                    if j == 0:
+                        ax.set_title(rlab_d[i], fontsize=fs - 1, color='#1F2933', pad=22)
+                    if i == 0:
+                        ax.text(-0.42, 0.5, vl, transform=ax.transAxes, rotation=90, ha='center', va='center',
+                                fontsize=fs, fontweight='bold', color='#1F2933')
+                    if j == 1 and i == 1:
+                        ax.set_xlabel('Long-term change (2020\u20132024 vs 1986\u20131999)', fontsize=fs - 3)
+                    if i == 0:
+                        ax.set_ylabel('Initial change\n(2000\u20132004 vs 1986\u20131999)', fontsize=fs - 5)
+            cax = fig.add_axes([0.93, 0.2, 0.012, 0.55])
+            cb = fig.colorbar(mpl.cm.ScalarMappable(norm=norm_d, cmap=cmap_d), cax=cax, extend='max')
+            cb.set_label('Area of greening pixels (%)', fontsize=fs - 4)
+            cb.ax.tick_params(labelsize=fs - 5)
+            paper = this_root + rf'coworkplayground\figures\\'
+            plt.savefig(self.outdir + 'FigS_trajectory_heatmap.png', dpi=300, bbox_inches='tight')
+            plt.savefig(self.outdir + 'FigS_trajectory_heatmap.pdf', bbox_inches='tight')
+            plt.savefig(paper + 'FigS_trajectory_heatmap.pdf', bbox_inches='tight')
+            plt.close()
+        print('saved FigS_trajectory_heatmap')
+
+    def fig_lai_products_SI(self):
+        ## 2026-12-20: SI figure (Wen), robustness of the LAI changes across three long-term records, common windows:
+        ##   baseline 1986-1999, early 2000-2004, late 2016-2020 (GIMMS LAI4g ends in 2020); change in growing-season
+        ##   LAI of the greening pixels relative to 1986-1999 (% of the 1986-1999 mean), ratio of area-weighted means,
+        ##   95 % CI of a 1 deg block bootstrap (fig5_period_change.csv: LAI_SNU_1620, LAI_GLOBMAP_1620, LAI_GIMMS)
+        ## output: FigS_LAI_products.png / .pdf (+ coworkplayground\figures\FigS_LAI_products.pdf)
+        import matplotlib as mpl
+        f5 = this_root + rf'Result2\03_response\MODIS_Terra_fig5\\'
+        pc = pd.read_csv(f5 + 'fig5_period_change.csv')
+        pc = pc[pc['set'] == 'greening']
+        groups = ['Shrub', 'Grass annual', 'Grass perennial']
+        vlab = {'Shrub': 'Shrubland', 'Grass annual': 'Annual grassland', 'Grass perennial': 'Perennial grassland'}
+        mcol = {'ini': ('Initial change (2000\u20132004)', '#D7B98E'), 'net': ('Long-term change (2016\u20132020)', '#4F7F6A')}
+        bw = 0.38
+        fs = self.map_fs + 2
+        with plt.rc_context(self.font):
+            fig = plt.figure(figsize=(19, 5.5))
+            ## one panel per vegetation type, bars = initial / net change of each record, common windows
+            vars_d = [('LAI_SNU_1620', 'SNU', ''), ('LAI_GLOBMAP_1620', 'GLOBMAP', ''), ('LAI_GIMMS', 'GIMMS LAI4g', '')]
+            xd = np.arange(len(vars_d))
+            sub = fig.add_gridspec(1, len(groups), wspace=0.22)
+            for k, g in enumerate(groups):
+                ax = fig.add_subplot(sub[0, k])
+                ax.axhline(0, color='#555555', lw=1)
+                for j, (m, (mlab, mc)) in enumerate(mcol.items()):
+                    for i, (v, vl, _) in enumerate(vars_d):
+                        r_ = pc[(pc['group'] == g) & (pc['variable'] == v) & (pc['metric'] == m)]
+                        if not len(r_):
+                            continue
+                        mu, lo, hi = r_[['mean', 'lo95', 'hi95']].values[0]
+                        xb = xd[i] + (j - 0.5) * bw
+                        ax.bar(xb, mu, bw, color=mc, edgecolor='none', lw=1.2, zorder=2)
+                        ax.errorbar(xb, mu, yerr=[[mu - lo], [hi - mu]], color='#333333', capsize=3, lw=1.1, zorder=3)
+                ax.set_xticks(xd)
+                ax.set_xticklabels([vl for _, vl, _ in vars_d], fontsize=fs - 5)
+                ax.set_xlim(-0.6, len(vars_d) - 0.4)
+                ax.tick_params(axis='x', length=0)
+                ax.tick_params(axis='y', labelsize=fs - 4)
+                ax.spines[['top', 'right']].set_visible(False)
+                ax.set_title(vlab[g], fontsize=fs, loc='left', color='#2E5E3E', fontweight='bold')
+                if k == 0:
+                    ax.set_ylabel('Change in LAI relative\nto 1986\u20131999 (%)', fontsize=fs - 1)
+                if k == 1:
+                    ax.legend(handles=[mpl.patches.Patch(color=c_, label=l_) for l_, c_ in mcol.values()],
+                              frameon=False, fontsize=fs, loc='upper center', bbox_to_anchor=(0.5, -0.2), ncol=2,
+                              handlelength=1.4, columnspacing=2)
+            paper = this_root + rf'coworkplayground\figures\\'
+            plt.savefig(self.outdir + 'FigS_LAI_products.png', dpi=300, bbox_inches='tight')
+            plt.savefig(self.outdir + 'FigS_LAI_products.pdf', bbox_inches='tight')
+            plt.savefig(paper + 'FigS_LAI_products.pdf', bbox_inches='tight')
+            plt.close()
+        print('saved FigS_LAI_products')
 
     def fig_greening_attribution(self, groups=('Shrub', 'Grass annual', 'Grass perennial')):
         ## 2026-12-19 (design by Wen): two panels, per vegetation type a grey bar of the observed LAI trend (95 % CI) and

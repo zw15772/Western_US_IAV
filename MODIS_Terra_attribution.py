@@ -615,13 +615,15 @@ class MODIS_Terra_attribution_all(MODIS_Terra_attribution):
             'Drought exposure': ['SPEI24_mean', 'MYD_max_duration', 'MYD_n_events'],   ## drought severity and persistence
             'Fire disturbance': ['burn_frac', 'burn_sev_high'],
         }
-        self.cat_colors = {'Vegetation structure': '#2E7D32', 'Background environment': '#6A4C9C',   ## 2026-12-18: = label colours
-                           'Hydroclimatic change': '#C0392B', 'Drought exposure': '#8C510A',
-                           'Fire disturbance': '#3A3A3A'}
-        self.dark_cats = list(self.cat_colors)   ## all dark: white numbers on every bar segment
-        self.cat_text_colors = {'Vegetation structure': '#2E7D32', 'Background environment': '#6A4C9C',   ## darker, for text
-                                'Hydroclimatic change': '#C0392B', 'Drought exposure': '#8C510A',
-                                'Fire disturbance': '#3A3A3A'}
+        ## 2026-12-20 (Wen): muted, lighter Morandi colours for the bars; was #2E7D32 / #6A4C9C / #C0392B / #8C510A / #3A3A3A
+        self.cat_colors = {'Vegetation structure': '#9DB89A', 'Background environment': '#ADA3C4',
+                           'Hydroclimatic change': '#D4A39B', 'Drought exposure': '#D2B98F',
+                           'Fire disturbance': '#9C9894'}
+        self.dark_cats = []   ## 2026-12-20: light bar colours, dark numbers on every bar segment
+        ## darker versions of the same muted hues, for predictor labels and legend text (2026-12-20)
+        self.cat_text_colors = {'Vegetation structure': '#5E7D5B', 'Background environment': '#6E6489',
+                                'Hydroclimatic change': '#A0635A', 'Drought exposure': '#937446',
+                                'Fire disturbance': '#5C5855'}
         self.feat_dic[self.name] = sum(self.cat_dic.values(), [])
         self.labels.update({'SHR_init': 'Shrub cover (2000-2004)', 'monsoon_frac': 'Monsoon rainfall fraction',
                             'SM_trend': 'Soil moisture trend', 'burn_sev_high': 'High-severity burned fraction',
@@ -896,7 +898,7 @@ class MODIS_Terra_attribution_by_group(MODIS_Terra_attribution_all):
             for i in range(len(cols)):
                 if x[i] >= 7:
                     ax.text(left[i] + x[i] / 2, i, f'{x[i]:.0f}', ha='center', va='center', fontsize=fs - 2,
-                            color='white')
+                            color='#2B2B2B')   ## 2026-12-20: dark numbers on the light Morandi bars
             left += x
         ax.set_yticks(range(len(cols)))
         ax.set_yticklabels(col_lab, fontsize=fs)

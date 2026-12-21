@@ -48,8 +48,9 @@ class MODIS_Terra_fig5():
         ## 2026-12-19: MTBS burned fraction per year (year x row x col, 1984-2024, 0.05 deg), from MTBS_processing.py
         ## 2026-12-20: trajectory classes, delta = k x SD of the 1986-1999 annual cover (k = 0.5 main, 0.25 / 1 SI)
         self.traj_k = [0.25, 0.5, 1.0]
-        self.traj_classes = ['Incomplete recovery', 'Recovery to baseline', 'Recovery beyond baseline',
-                             'Expansion without initial decline', 'Other trajectories']
+        ## 2026-12-20: six classes (Wen), 2 x 3: initial decline or not x net below / at / above the 1986-1999 level
+        self.traj_classes = ['Incomplete recovery', 'Recovery', 'Recovery with net gain',
+                             'Late loss', 'Stable', 'Gain without initial loss']
         self.mtbs_npy = result_root + rf'\Dataframe\MTBS\burn_frac_1984_2024.npy'
         self.rap_dff = result_root + rf'Dataframe\RAP\RAP_cover.df'
         self.groups = ['Shrub', 'Grass annual', 'Grass perennial']
@@ -334,11 +335,13 @@ class MODIS_Terra_fig5():
         ## 2026-12-20: cover trajectory classes (recovery vs expansion beyond the pre-megadrought level), per pixel,
         ##   for total cover F and each plant group; initial = mean 2000-2004 - mean 1986-1999, net = mean 2020-2024 -
         ##   mean 1986-1999 (pp); delta = k x SD of the pixel's annual cover 1986-1999 (k = 0.25, 0.5 (main), 1):
-        ##   Incomplete recovery              initial < -delta, net < -delta
-        ##   Recovery to baseline             initial < -delta, |net| <= delta
-        ##   Recovery beyond baseline         initial < -delta, net > delta
-        ##   Expansion without initial decline   initial >= -delta, net > delta
-        ##   Other trajectories               initial >= -delta, net <= delta
+        ##   (2026-12-20, six classes, see traj_class)
+        ##   Incomplete recovery              initial < -delta,  net < -delta
+        ##   Recovery                         initial < -delta,  |net| <= delta
+        ##   Recovery with net gain           initial < -delta,  net > delta
+        ##   Late loss                        initial >= -delta, net < -delta
+        ##   Stable                           initial >= -delta, |net| <= delta
+        ##   Gain without initial loss        initial >= -delta, net > delta
         ##   (recovery only where an initial decline happened)
         for c in comps + ['F']:
             k_ = c.replace('RAP_', '')
@@ -350,13 +353,31 @@ class MODIS_Terra_fig5():
             X[f'net_{k_}'] = net
             X[f'sdpre_{k_}'] = sd
             for kk in self.traj_k:
-                dl = kk * sd
-                cls = np.where(ini < -dl,
-                               np.where(net < -dl, 'Incomplete recovery',
-                                        np.where(net > dl, 'Recovery beyond baseline', 'Recovery to baseline')),
-                               np.where(net > dl, 'Expansion without initial decline', 'Other trajectories'))
-                cls = np.where(np.isfinite(ini) & np.isfinite(net) & np.isfinite(sd), cls, '')
-                X[f'traj_{k_}_{kk}'] = cls
+                X[f'traj_{k_}_{kk}'] = self.traj_class(ini, net, sd, kk)
+        ## 2026-12-20: the same trajectory classes for GS LAI of the long records (own 1986-1999 SD as delta):
+        ##   LAI_SNU (main, late 2020-2024); SI: LAI_GLOBMAP (late 2019-2023), LAI_GIMMS (late 2016-2020), and
+        ##   LAI_SNU_1620 / F_1620 (late 2016-2020, the window common to all products)
+        traj_vars = [c.replace('RAP_', '') for c in comps + ['F']]
+        L = self.lai_long_gs(d)
+        yL = np.arange(1982, 2025)
+        perL = lambda a, b: (yL >= a) & (yL <= b)
+        lai_sets = [('LAI_SNU', 'SNU', (2020, 2024)), ('LAI_GLOBMAP', 'GLOBMAP', (2019, 2023)),
+                    ('LAI_GIMMS', 'GIMMS', (2016, 2020)), ('LAI_SNU_1620', 'SNU', (2016, 2020)),
+                    ('LAI_GLOBMAP_1620', 'GLOBMAP', (2016, 2020))]   ## 2026-12-20: common window of the 3 records (SI)
+        series = [(name, L[src], perL(1986, 1999), perL(2000, 2004), perL(*late_))
+                  for name, src, late_ in lai_sets if src in L]
+        series.append(('F_1620', cube['F'], pre, early, per(2016, 2020)))
+        for name, A, p0, p1, p2 in series:
+            ini = np.nanmean(A[:, p1], axis=1) - np.nanmean(A[:, p0], axis=1)
+            net = np.nanmean(A[:, p2], axis=1) - np.nanmean(A[:, p0], axis=1)
+            sd = np.nanstd(A[:, p0], axis=1, ddof=1)
+            X[f'ini_{name}'] = ini
+            X[f'net_{name}'] = net
+            X[f'sdpre_{name}'] = sd
+            X[f'pre_{name}'] = np.nanmean(A[:, p0], axis=1)   ## 2026-12-20: baseline mean, for the relative change (Fig. 5d)
+            for kk in self.traj_k:
+                X[f'traj_{name}_{kk}'] = self.traj_class(ini, net, sd, kk)
+            traj_vars.append(name)
         if 'RAP_BGR' in cube:   ## 2026-12-20: initial / net change of bare ground too (no trajectory classes)
             v_pre = cube['RAP_BGR'][:, pre]
             X['ini_BGR'] = np.nanmean(cube['RAP_BGR'][:, early], axis=1) - np.nanmean(v_pre, axis=1)
@@ -418,8 +439,7 @@ class MODIS_Terra_fig5():
             Q = X[X['greening']] if sset == 'greening' else (X if sset == 'all' else X[X['LAI_GS_trend_rel'].abs() <= self.greening_thr])
             for g in self.groups:
                 S = Q[Q['group5'] == g]
-                for c in comps + ['F']:
-                    k_ = c.replace('RAP_', '')
+                for k_ in traj_vars:   ## 2026-12-20: RAP groups, F, and the LAI records
                     for kk in self.traj_k:
                         col = S[f'traj_{k_}_{kk}']
                         ok = col != ''
@@ -437,13 +457,67 @@ class MODIS_Terra_fig5():
         pd.DataFrame(ann).to_csv(self.outdir + 'fig5_tests_annual.csv', index=False)
         print(tab.round(2).T.to_string())
 
+    @staticmethod
+    def traj_class(ini, net, sd, kk):
+        ## 2026-12-20: trajectory class per pixel (see expansion_tests), delta = kk x SD of the 1986-1999 values
+        ##   (2026-12-20: six classes, 'Other' split into Late loss / Stable)
+        dl = kk * sd
+        cls = np.where(ini < -dl,
+                       np.where(net < -dl, 'Incomplete recovery',
+                                np.where(net > dl, 'Recovery with net gain', 'Recovery')),
+                       np.where(net < -dl, 'Late loss',
+                                np.where(net > dl, 'Gain without initial loss', 'Stable')))
+        return np.where(np.isfinite(ini) & np.isfinite(net) & np.isfinite(sd), cls, '')
+
+    def lai_long_gs(self, d):
+        ## 2026-12-20: GS mean LAI 1982-2024 per pixel (pixel x year) of the long records SNU (1982-2024), GIMMS LAI4g
+        ##   (1982-2020), GLOBMAP (1982-2023), from their 0.05 deg monthly dics (same keys and GS windows as
+        ##   MODIS_Terra_slides.long_lai_series), cached in fig5_lai_long.npz
+        f = self.outdir + 'fig5_lai_long.npz'
+        if os.path.isfile(f):
+            z = np.load(f, allow_pickle=True)
+            if [tuple(p) for p in z['pix']] == list(d.index):
+                return {k: z[k] for k in z.files if k != 'pix'}
+        from MODIS_Terra_GS_extraction import MODIS_Terra_GS_extraction
+        E = MODIS_Terra_GS_extraction()
+        years = np.arange(1982, 2025)
+        E.year_list = list(years)
+        gs = T.load_df(self.gs_dir + 'growing_season_MODIS_Terra.df').loc[d.index]
+        window_dic = E.monthly_window(gs)
+        src = {'SNU': (data_root + rf'SNU_LAI\dic\\', 1982, 2024),
+               'GIMMS': (data_root + rf'GIMMS4g\dic\\', 1982, 2020),
+               'GLOBMAP': (data_root + rf'GLOBMAP\dic\\', 1982, 2023)}
+        out = {}
+        for name, (fdir, y_first, y_last) in src.items():
+            spatial_dic = T.load_npy_dir(fdir)
+            n = (y_last - y_first + 1) * 12
+            arr = np.full((len(d), n), np.nan, dtype=np.float32)
+            for i, pix in enumerate(d.index):
+                v = spatial_dic.get(pix)
+                if v is not None and len(v) == n:
+                    arr[i] = np.array(v, dtype=float)
+            del spatial_dic
+            arr[arr < 0] = np.nan
+            v = E.window_mean(arr, window_dic, d.index, y_first)   ## pixel x 1982-2024
+            v[:, years > y_last] = np.nan
+            out[name] = v.astype(np.float32)
+            print(name, 'GS LAI | pixels with values:', int(np.isfinite(v).any(axis=1).sum()), 'of', len(d))
+            del arr
+        np.savez(f, pix=np.array(list(d.index), dtype=object), **out)
+        return out
+
     def period_change_summary(self, X, n_boot=1000):
         ## 2026-12-20: Fig. 5c, area-weighted mean initial change (2000-2004 - 1986-1999) and net change (2020-2024 -
         ##   1986-1999) of total cover F and each plant group (% cover), per pixel set and vegetation type; 95 % CI from
         ##   a 1 deg x 1 deg block bootstrap
-        ## output: fig5_period_change.csv (set, group, variable, metric, mean, lo95, hi95, n_pix)
+        ##   (2026-12-20) + GS LAI of SNU / GLOBMAP / GIMMS (Fig. 5d, SI) as relative change, % of the 1986-1999 mean:
+        ##   100 x area-weighted mean change / area-weighted mean 1986-1999 LAI (ratio of means, so pixels with a very
+        ##   low baseline do not dominate); late windows as in expansion_tests (GLOBMAP 2019-2023, GIMMS 2016-2020)
+        ## output: fig5_period_change.csv (set, group, variable, metric, mean, lo95, hi95, n_pix, unit)
         rng = np.random.default_rng(0)
         vars_ = [v for v in ['F', 'TRE', 'SHR', 'AFG', 'PFG', 'BGR'] if f'ini_{v}' in X.columns]
+        vars_ += [v for v in ['LAI_SNU', 'LAI_GLOBMAP', 'LAI_GIMMS', 'LAI_SNU_1620', 'LAI_GLOBMAP_1620', 'F_1620']
+                  if f'pre_{v}' in X.columns]   ## 2026-12-20: + common window 2016-2020 (SI; F_1620 in % cover)
         rows = []
         for sset in ['greening', 'weak', 'all']:   ## 2026-12-20: + all shrub / grass pixels (SI, no selection on LAI)
             Q = X[X['greening']] if sset == 'greening' else (X if sset == 'all' else X[X['LAI_GS_trend_rel'].abs() <= self.greening_thr])
@@ -457,18 +531,24 @@ class MODIS_Terra_fig5():
                 members = [np.where(inv == u)[0] for u in range(len(ub))]
                 w = S['area_weight'].values
                 for v in vars_:
+                    rel = v.startswith('LAI_')
+                    b = S[f'pre_{v}'].values.astype(float) if rel else None
                     for metric in ['ini', 'net']:
                         a = S[f'{metric}_{v}'].values.astype(float)
-                        ok = np.isfinite(a)
-                        mean0 = np.average(a[ok], weights=w[ok])
+                        ok = np.isfinite(a) & (np.isfinite(b) if rel else True)
+                        if rel:
+                            stat = lambda ii: np.sum(w[ii] * a[ii]) / np.sum(w[ii] * b[ii]) * 100
+                        else:
+                            stat = lambda ii: np.average(a[ii], weights=w[ii])
+                        mean0 = stat(np.where(ok)[0])
                         bs = []
                         for _ in range(n_boot):
                             sel = np.concatenate([members[k] for k in rng.integers(0, len(ub), len(ub))])
                             sel = sel[ok[sel]]
-                            bs.append(np.average(a[sel], weights=w[sel]))
+                            bs.append(stat(sel))
                         rows.append({'set': sset, 'group': g, 'variable': v, 'metric': metric, 'mean': mean0,
                                      'lo95': np.percentile(bs, 2.5), 'hi95': np.percentile(bs, 97.5),
-                                     'n_pix': int(ok.sum())})
+                                     'n_pix': int(ok.sum()), 'unit': '% of 1986-1999' if rel else '% cover'})
         tab = pd.DataFrame(rows)
         tab.to_csv(self.outdir + 'fig5_period_change.csv', index=False)
         print(tab[tab['set'] == 'greening'].pivot_table(index=['group', 'variable'], columns='metric',
