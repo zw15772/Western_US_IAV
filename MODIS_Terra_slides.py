@@ -60,22 +60,30 @@ class MODIS_Terra_slides(Slide_figure):
         # self.bivariate_severity_SPEItrend()   ## (done) 2026-12-16: megadrought severity x best-scale SPEI trend
         # self.severity_SPEItrend_LAI_response()   ## (done) 2026-12-16: greening / browning fraction per severity x SPEI trend
         # self.lai_spei_overview()   ## (done) 2026-12-18: Figure 2 relaid out (a, b / c, d bars / e, f); 2026-12-17: Figure 2 (+ paper PDF Fig2_LAI_SPEI_overview.pdf); a severity, b SPEI trend, c LAI trend maps + d/e greening / browning matrices
-        self.fig4_cover_trends()   ## 2026-12-23: Fig. 4, RAP cover trends 2000-2024 (run MODIS_Terra_fig5.py cover_trends first)
-        self.fig4_cover_trends(thr=0.5)   ## 2026-12-23: SI, threshold 0.5 % cover per decade
-        self.fig4_cover_trends(thr=2.0)   ## 2026-12-23: SI, threshold 2 % cover per decade
-        self.fig4_reorganization()   ## 2026-12-23: SI, the same vs 1986-1999 (was Fig. 4 on 2026-12-22)
-        self.fig4_reorganization('early')   ## 2026-12-23: SI, vs 2000-2004
-        self.time_series_long()   ## 2026-12-23: redraw (paper figure standard); 2026-12-20: Figure 1, e SIF (LHSIF, GOME-2B, GOME-2C); f VOD (VODCA, LPDR)
-        self.fig_sif_check_lpdr()   ## 2026-12-23: redraw; 2026-12-20 (SI): + GOME-2B / 2C SIF check of the LHSIF drop
+        # self.fig4_cover_trends()   ## (done, replaced by fig4_composition) 2026-12-23: Fig. 4, RAP cover trends 2000-2024 (run MODIS_Terra_fig5.py cover_trends first)
+        # self.fig4_cover_trends(thr=0.5)   ## (done, replaced by fig4_composition) 2026-12-23: SI, threshold 0.5 % cover per decade
+        # self.fig4_cover_trends(thr=2.0)   ## (done, replaced by fig4_composition) 2026-12-23: SI, threshold 2 % cover per decade
+        self.fig3_cover_change()   ## 2026-12-24: new Fig. 3 (run MODIS_Terra_fig5.py cover_vs_within first)
+        self.fig4_composition()   ## 2026-12-24: new Fig. 4 (run MODIS_Terra_fig5.py cover_vs_within first)
+        self.fig4_composition(thr=0.5)   ## 2026-12-24: SI
+        self.fig4_composition(thr=2.0)   ## 2026-12-24: SI
+        self.fig_composition_by_type_SI()   ## 2026-12-24: SI, Fig. 4d for each vegetation type
+        self.fig_browning_cover_SI()   ## 2026-12-24: SI, cover change of browning pixels (run MODIS_Terra_fig5.py cover_trends_browning first)
+        # self.fig4_reorganization()   ## (done) 2026-12-23: SI, the same vs 1986-1999 (was Fig. 4 on 2026-12-22)
+        # self.fig4_reorganization('early')   ## (done) 2026-12-23: SI, vs 2000-2004
+        # self.time_series_long('megadrought')   ## (done) 2026-12-25 (Wen): SI, megadrought region only (the former Fig. 1)
+        # self.time_series_long()   ## (done) 2026-12-25 (Wen): Fig. 1 over the whole study area; run last, so the trend csvs are Fig. 1's
+        ## 2026-12-23: redraw (paper figure standard); 2026-12-20: Figure 1, e SIF (LHSIF, GOME-2B, GOME-2C); f VOD (VODCA, LPDR)
+        # self.fig_sif_check_lpdr()   ## (done) 2026-12-23: redraw; 2026-12-20 (SI): + GOME-2B / 2C SIF check of the LHSIF drop
         # self.fig5()   ## 2026-12-19: Fig. 5, greening pixels (a cover share, b cover heatmap, c initial / net cover change, d trajectory classes)
-        self.fig_cover_timeseries_SI()   ## 2026-12-23: redraw; 2026-12-20: SI, RAP cover anomaly time series (former Fig. 5c)
-        self.fig_trajectory_SI()   ## 2026-12-23: redraw; 2026-12-20: SI, trajectory classes for delta 0.25 / 0.5 / 1 SD, greening vs all pixels
-        self.fig_trajectory_heatmap_SI()   ## 2026-12-23: redraw; 2026-12-20: SI, trajectory heat maps (LAI vs cover), formerly Fig. 5d
-        self.fig_lai_products_SI()   ## 2026-12-23: redraw; 2026-12-20: SI, LAI changes of SNU / GLOBMAP / GIMMS, common windows
+        # self.fig_cover_timeseries_SI()   ## (done) 2026-12-23: redraw; 2026-12-20: SI, RAP cover anomaly time series (former Fig. 5c)
+        # self.fig_trajectory_SI()   ## (done) 2026-12-23: redraw; 2026-12-20: SI, trajectory classes for delta 0.25 / 0.5 / 1 SD, greening vs all pixels
+        # self.fig_trajectory_heatmap_SI()   ## (done) 2026-12-23: redraw; 2026-12-20: SI, trajectory heat maps (LAI vs cover), formerly Fig. 5d
+        # self.fig_lai_products_SI()   ## (done) 2026-12-23: redraw; 2026-12-20: SI, LAI changes of SNU / GLOBMAP / GIMMS, common windows
         # self.fig_greening_attribution()   ## 2026-12-19: greening attribution (run MODIS_Terra_fig5.py first)
-        self.lai_spei_overview()   ## 2026-12-23: redraw; 2026-12-19: Fig. 2, area % as bar charts inside the maps (no % in the legends)
-        self.fig_gs_timing_SI()   ## 2026-12-23: Fig. S1, growing-season start / end month (paper figure standard)
-        self.lai_spei_overview(sig=True)   ## 2026-12-23: redraw; 2026-12-19: SI version, classes by significance (p < 0.05)
+        # self.lai_spei_overview()   ## (done) 2026-12-23: redraw; 2026-12-19: Fig. 2, area % as bar charts inside the maps (no % in the legends)
+        # self.fig_gs_timing_SI()   ## (done) 2026-12-23: Fig. S1, growing-season start / end month (paper figure standard)
+        # self.lai_spei_overview(sig=True)   ## (done) 2026-12-23: redraw; 2026-12-19: SI version, classes by significance (p < 0.05)
         # self.fig5_mechanisms_SI()   ## 2026-12-18: 3 x 2 version (expected vs observed ... attribution), on hold, how grasslands / shrublands kept leaf area; run MODIS_Terra_fig5.py first
         pass
 
@@ -714,7 +722,7 @@ class MODIS_Terra_slides(Slide_figure):
             ## 2026-12-18: layout: row 1 a severity, b SPEI trend; row 2 c LAI trend, d LAI trend classes by
             ##   vegetation type (area %, same classes as c); then the e / f matrices
             fig = plt.figure(figsize=(self.figsize[0] * 1.15, self.figsize[1] * 3.0))
-            outer = fig.add_gridspec(2, 1, height_ratios=[2.5, 1.2], hspace=0.12)   ## 2026-12-24 (Wen): e moved up (was 0.28)
+            outer = fig.add_gridspec(2, 1, height_ratios=[2.5, 1.2], hspace=0.2)   ## 2026-12-24 (Wen): e moved up (was 0.28; 0.12 put the c legend on the e header)
             top = outer[0].subgridspec(2, 2, wspace=0.02, hspace=0.3)   ## 2026-12-24 (Wen): narrower gap between the columns (was 0.12)
             map_slots = [top[0, 0], top[0, 1], top[1, 0]]
             ## a-c maps
@@ -889,7 +897,9 @@ class MODIS_Terra_slides(Slide_figure):
             sp_.set_visible(False)
         ax.patch.set_alpha(0)
 
-    def time_series_long(self):
+    def time_series_long(self, region='all'):
+        ## 2026-12-25 (Wen): region='all' = whole study area (125-105 W, 30-45 N), the paper Fig. 1;
+        ##   region='megadrought' = megadrought pixels only, as before, kept as an SI figure
         ## 2026-12-16: new Figure 1 (replaces time_series for the slide)
         ## 2026-12-17: megadrought pixels only (mean SPEI24 2000-2024 < -0.5) for every series; + third row SIF / VOD
         ##   a growing-season SPEI 1982-2024 (SPEI03 / 12 / 48 thin, SPEI24 bold; area-weighted)
@@ -905,8 +915,12 @@ class MODIS_Terra_slides(Slide_figure):
         ## output: Slide_MODIS_time_series_long.png / .pdf (+ paper PDF coworkplayground\figures\Fig1_SPEI_LAI_time_series.pdf),
         ##         *_megadrought.csv caches, Slide_MODIS_LAI_trend_4datasets.csv, Slide_MODIS_SIF_VOD_trend.csv
         d = T.load_df(self.md_dff)
-        d = d[d['megadrought']]
-        tag = '_megadrought'
+        if region == 'megadrought':
+            d = d[d['megadrought']]
+            tag, slide_name, paper_name = '_megadrought', 'Slide_MODIS_time_series_long_megadrought', \
+                'FigS_SPEI_LAI_time_series_megadrought.pdf'
+        else:   ## whole study area; new caches (tag _all), the old untagged caches are from an earlier GS definition
+            tag, slide_name, paper_name = '_all', 'Slide_MODIS_time_series_long', 'Fig1_SPEI_LAI_time_series.pdf'
         sp = self.spei_series(d, tag).loc[1982:2024]
         lai = self.long_lai_series(d, tag)
         tr_lai = self.lai_trend_table(lai)
@@ -972,14 +986,14 @@ class MODIS_Terra_slides(Slide_figure):
                 self.dataset_trend_bars(ax, tr, 'LAI trend\n(% / yr)' if row == 1 else 'Trend\n(% / yr)')
                 self.letter(ax, lt, n_lines=0)
             self.min_font(plt.gcf())   ## 2026-12-23: paper figure standard, every text >= 6 pt at 183 mm
-            plt.savefig(self.outdir + 'Slide_MODIS_time_series_long.png', dpi=300, bbox_inches='tight')
-            plt.savefig(self.outdir + 'Slide_MODIS_time_series_long.pdf', bbox_inches='tight')
+            plt.savefig(self.outdir + f'{slide_name}.png', dpi=300, bbox_inches='tight')
+            plt.savefig(self.outdir + f'{slide_name}.pdf', bbox_inches='tight')
             paper_dir = this_root + rf'coworkplayground\figures\\'
             T.mk_dir(paper_dir, force=True)
             self.min_font(plt.gcf(), uniform_pt=6.0, axis_pt=7.0)   ## 2026-12-24 (Wen): one size as in Fig. 4; ticks and axis titles a bit larger (7 pt)
-            plt.savefig(paper_dir + 'Fig1_SPEI_LAI_time_series.pdf', bbox_inches='tight')
+            plt.savefig(paper_dir + paper_name, bbox_inches='tight')
             plt.close()
-        print('saved Slide_MODIS_time_series_long')
+        print('saved', slide_name, paper_name)
 
     def min_font(self, fig, width_mm=183, min_pt=6.0, letter_pt=8.0, uniform_pt=None, axis_pt=None):
         ## 2026-12-24 (Wen): axis_pt (with uniform_pt) = size of tick labels and axis titles (default uniform_pt)
@@ -1748,6 +1762,444 @@ class MODIS_Terra_slides(Slide_figure):
             plt.savefig(self.outdir + f'{name}.png', dpi=300, bbox_inches='tight')
             plt.savefig(self.outdir + f'{name}.pdf', bbox_inches='tight')
             plt.savefig(paper + f'{name}.pdf', bbox_inches='tight')
+            plt.close()
+        print('saved', name)
+
+    def fig3_cover_change(self):
+        ## 2026-12-24 (Wen): new Fig. 3, changes in vegetation cover underlying greening and browning (2000-2024)
+        ## a LAI trend (% per decade, ln scale) of greening and browning pixels = cover change + within-cover change
+        ## b total vegetation cover and bare ground trends (% cover per decade) for the three LAI responses
+        ## c the same as a (upper row) and b (lower row) for each vegetation type
+        ## input: MODIS_Terra_fig5.py cover_vs_within() -> fig3_cover_change_regional.csv
+        ## output: Fig3_cover_change.png / .pdf (+ coworkplayground\\figures)
+        from matplotlib.patches import Patch
+        t = pd.read_csv(this_root + rf'Result2\03_response\MODIS_Terra_fig5\\' + 'fig3_cover_change_regional.csv')
+        t = t.set_index(['group', 'response', 'variable'])
+        glab = {'Forest': 'Forest', 'Savanna': 'Savanna', 'Shrub': 'Shrubland', 'Grass annual': 'Annual grassland',
+                'Grass perennial': 'Perennial grassland'}
+        fs = self.map_fs + 1
+        c_cov, c_in = '#17765E', '#A9CFC2'   ## cover change, within-cover change
+        c_tot, c_bare = '#4A4F55', '#CFC6B8'   ## as Fig. 4b
+        eb = dict(color='#333333', capsize=3, lw=1.1, zorder=4, ls='none')
+
+        def decomp(ax, g):
+            for i, r in enumerate(['Greening', 'Browning']):
+                for k, (v, col) in enumerate([('h_cover', c_cov), ('h_within', c_in)]):
+                    mu, lo, hi = t.loc[(g, r, v), ['mean', 'lo95', 'hi95']]
+                    ax.bar(i + (k - 0.5) * 0.36, mu, 0.33, color=col, lw=0, zorder=2)
+                    ax.errorbar(i + (k - 0.5) * 0.36, mu, yerr=[[mu - lo], [hi - mu]], **eb)
+                ob = t.loc[(g, r, 'h_obs'), 'mean']
+                ax.plot([i - 0.42, i + 0.42], [ob, ob], color='black', lw=2.2, zorder=5)
+            ax.set_xticks([0, 1])
+            ax.set_xticklabels(['Greening', 'Browning'], fontsize=fs)
+            ax.set_xlim(-0.6, 1.6)
+
+        def cover(ax, g):
+            for i, r in enumerate(['Greening', 'Weak change', 'Browning']):
+                for k, (v, col) in enumerate([('cov', c_tot), ('bare', c_bare)]):
+                    mu, lo, hi = t.loc[(g, r, v), ['mean', 'lo95', 'hi95']]
+                    ax.bar(i + (k - 0.5) * 0.38, mu, 0.35, color=col, lw=0, zorder=2)
+                    ax.errorbar(i + (k - 0.5) * 0.38, mu, yerr=[[mu - lo], [hi - mu]], **eb)
+            ax.set_xticks([0, 1, 2])
+            ax.set_xticklabels(['Greening', 'Weak\nchange', 'Browning'], fontsize=fs)
+            ax.set_xlim(-0.6, 2.6)
+
+        def style(ax):
+            ax.axhline(0, color='#555555', lw=1)
+            ax.spines[['top', 'right']].set_visible(False)
+            ax.tick_params(axis='x', length=0)
+            ax.tick_params(axis='y', labelsize=fs)
+
+        lim = lambda vs: (min(0, t[t.index.get_level_values(2).isin(vs)]['lo95'].min()) * 1.08,
+                          t[t.index.get_level_values(2).isin(vs)]['hi95'].max() * 1.12)
+        lab_h = 'LAI trend, 2000\u20132024\n(% per decade)'
+        lab_c = 'Cover trend, 2000\u20132024\n(% cover per decade)'
+        from matplotlib.lines import Line2D
+        leg_h = [Patch(color=c_cov, label='Cover change'), Patch(color=c_in, label='Within-cover change'),
+                 Line2D([], [], color='black', lw=2.2, label='Total LAI trend')]
+        leg_c = [Patch(color=c_tot, label='Total vegetation cover'), Patch(color=c_bare, label='Bare ground')]
+        dec = t[t.index.get_level_values(1) != 'Weak change']
+        dec = dec[dec.index.get_level_values(2).isin(['h_cover', 'h_within', 'h_obs'])]
+        ylim_h = (dec['lo95'].min() * 1.08, dec['hi95'].max() * 1.12)
+        ylim_c = lim(['cov', 'bare'])
+        with plt.rc_context(self.font):
+            fig = plt.figure(figsize=(20, 16))
+            gsp = fig.add_gridspec(2, 1, height_ratios=[1, 2.1], hspace=0.2)
+            low = gsp[1].subgridspec(2, 1, hspace=0.14)
+            top = gsp[0].subgridspec(1, 2, wspace=0.2)
+            for k, (fn, yl, leg, let) in enumerate([(decomp, lab_h, leg_h, 'a'), (cover, lab_c, leg_c, 'b')]):
+                ax = fig.add_subplot(top[0, k])
+                fn(ax, 'All')
+                style(ax)
+                ax.set_ylabel(yl, fontsize=fs)
+                ax.legend(handles=leg, frameon=False, fontsize=fs, ncol=3, loc='lower left', bbox_to_anchor=(0, 1.0),
+                          handlelength=1.0, columnspacing=1.2)
+                ax.annotate(let, xy=(0, 1), xycoords='axes fraction', xytext=(-12, 6), textcoords='offset points',
+                            fontsize=fs + 6, fontweight='bold', va='bottom', ha='right')
+            for row, (fn, yl, yli) in enumerate([(decomp, lab_h, ylim_h), (cover, lab_c, ylim_c)]):
+                sub = low[row].subgridspec(1, 5, wspace=0.08)
+                for j, g in enumerate(glab):
+                    ax = fig.add_subplot(sub[0, j])
+                    fn(ax, g)
+                    style(ax)
+                    ax.set_ylim(*yli)
+                    if row == 0:
+                        ax.set_title(glab[g], fontsize=fs, loc='left')
+                    if j == 0:
+                        ax.set_ylabel(yl, fontsize=fs)
+                        if row == 0:
+                            ax.annotate('c', xy=(0, 1), xycoords='axes fraction', xytext=(-12, 6),
+                                        textcoords='offset points', fontsize=fs + 6, fontweight='bold', va='bottom',
+                                        ha='right')
+                    else:
+                        ax.set_yticklabels([])
+            self.min_font(fig)
+            plt.savefig(self.outdir + 'Fig3_cover_change.png', dpi=300, bbox_inches='tight')
+            plt.savefig(self.outdir + 'Fig3_cover_change.pdf', bbox_inches='tight')
+            plt.savefig(this_root + rf'coworkplayground\figures\Fig3_cover_change.pdf', bbox_inches='tight')
+            plt.close()
+        print('saved Fig3_cover_change')
+
+    def fig4_composition(self, thr=1.0):
+        ## 2026-12-24 (Wen): new Fig. 4, shifts in plant composition under greening, weak change and browning (2000-2024),
+        ##   all five vegetation types of the megadrought region; does composition also reorganize where LAI changed little?
+        ## a RAP cover trend of total cover, each plant group and bare ground per LAI response (% cover per decade, 95 % CI, 1 deg block bootstrap)
+        ## b area % per vegetation type and LAI response: gains only / gains and losses (reorganization: at least one group
+        ##   >= thr and another <= -thr % cover per decade in the same pixel) / losses only / no substantial change
+        ## c map of the same four classes
+        ## d largest gain x largest loss per LAI response, area %, as the former Fig. 4d
+        ## input: fig3_cover_change.df (MODIS_Terra_fig5.py cover_vs_within)
+        ## output: Fig4_composition(_thr*).png / .pdf, _classes.csv (+ sig_both: gain and loss both also p < 0.05),
+        ##   _trends.csv, _gain_x_loss.csv
+        import cartopy.crs as ccrs
+        from matplotlib.colors import ListedColormap, BoundaryNorm
+        import matplotlib.patches as mpatches
+        name = 'Fig4_composition' if thr == 1.0 else f'FigS_composition_thr{thr:g}'
+        fs = self.map_fs + 1
+        X = T.load_df(this_root + rf'Result2\03_response\MODIS_Terra_fig5\\' + 'fig3_cover_change.df')
+        comp = ['TRE', 'SHR', 'AFG', 'PFG']
+        cname = np.array(['Tree', 'Shrub', 'Annual grass', 'Perennial grass'])
+        ccol = ['#5E7D5B', '#A3B18A', '#E3B04B', '#B07A4F']
+        X = X[X[[f'tr_{c}' for c in comp]].notna().all(axis=1)].copy()
+        tr = X[[f'tr_{c}' for c in comp]].values * 10
+        p = X[[f'p_{c}' for c in comp]].values
+        gain, loss = (tr >= thr).any(axis=1), (tr <= -thr).any(axis=1)
+        X['code'] = np.select([gain & ~loss, gain & loss, loss & ~gain], [1, 2, 3], 4)
+        X['sig_both'] = ((tr >= thr) & (p < 0.05)).any(axis=1) & ((tr <= -thr) & (p < 0.05)).any(axis=1)
+        X['g'] = np.where(gain, cname[tr.argmax(axis=1)], 'none')
+        X['l'] = np.where(loss, cname[tr.argmin(axis=1)], 'none')
+        classes = [(1, 'Gains only', '#8DB6A3'), (2, 'Gains and losses', '#6A5A8C'), (3, 'Losses only', '#C98B6B'),
+                   (4, 'No substantial change', '#DDDDDD')]
+        resp = ['Greening', 'Weak change', 'Browning']
+        glab = {'All': 'All', 'Forest': 'Forest', 'Savanna': 'Savanna', 'Shrub': 'Shrubland',
+                'Grass annual': 'Annual grassland', 'Grass perennial': 'Perennial grassland'}
+        rows = []
+        for g in glab:
+            for r in resp:
+                S = X[(X['response'] == r) & ((X['group5'] == g) | (g == 'All'))]
+                w = S['area_weight'].values
+                rows.append({'group': g, 'response': r, 'n_pix': len(S),
+                             **{lab: w[S['code'].values == k].sum() / w.sum() * 100 for k, lab, _ in classes},
+                             'sig_both': w[S['sig_both'].values].sum() / w.sum() * 100})
+        ct = pd.DataFrame(rows)
+        ct.to_csv(self.outdir + f'{name}_classes.csv', index=False)
+        print(ct.round(0).to_string())
+        ct = ct.set_index(['group', 'response'])
+        rng = np.random.default_rng(0)
+        rows = []
+        for r in resp:
+            S = X[X['response'] == r]
+            w = S['area_weight'].values
+            blk = np.floor(S['lat'].values).astype(int) * 1000 + np.floor(S['lon'].values).astype(int)
+            ub, inv = np.unique(blk, return_inverse=True)
+            Cn = np.vstack([np.bincount(rng.integers(0, len(ub), len(ub)), minlength=len(ub)) for _ in range(1000)])
+            den = np.bincount(inv, weights=w)
+            for c in ['F'] + comp + ['BGR']:
+                num = np.bincount(inv, weights=w * S[f'tr_{c}'].values * 10)
+                bs = (Cn @ num) / (Cn @ den)
+                rows.append({'response': r, 'plant': c, 'mean': num.sum() / den.sum(),
+                             'lo95': np.percentile(bs, 2.5), 'hi95': np.percentile(bs, 97.5)})
+        tt = pd.DataFrame(rows)
+        tt.to_csv(self.outdir + f'{name}_trends.csv', index=False)
+        tt = tt.set_index(['response', 'plant'])
+        with plt.rc_context(self.font):
+            fig = plt.figure(figsize=(20, 17.5))
+            letter = lambda ax, l_, dx=-12: ax.annotate(l_, xy=(0, 1), xycoords='axes fraction', xytext=(dx, 6),
+                                                        textcoords='offset points', fontsize=fs + 6, fontweight='bold',
+                                                        va='bottom', ha='right')
+            ## a
+            ax = fig.add_axes([0.08, 0.73, 0.36, 0.22])
+            ax.axhline(0, color='#555555', lw=1)
+            for i, r in enumerate(resp):
+                for j, (c, lab, col) in enumerate([('F', 'Total cover', '#4A4F55'), *zip(comp, cname, ccol),
+                                                   ('BGR', 'Bare ground', '#CFC6B8')]):
+                    mu, lo, hi = tt.loc[(r, c), ['mean', 'lo95', 'hi95']]
+                    xb = i + (j - 2.5) * 0.14
+                    ax.bar(xb, mu, 0.128, color=col, lw=0, label=lab if i == 0 else None, zorder=2)
+                    ax.errorbar(xb, mu, yerr=[[mu - lo], [hi - mu]], color='#333333', capsize=3, lw=1.1, zorder=3)
+            ax.set_xticks(range(3))
+            ax.set_xticklabels(resp, fontsize=fs)
+            ax.tick_params(axis='x', length=0)
+            ax.tick_params(axis='y', labelsize=fs)
+            ax.spines[['top', 'right']].set_visible(False)
+            ax.set_ylabel('Cover trend, 2000\u20132024\n(% cover per decade)', fontsize=fs)
+            ax.legend(frameon=False, fontsize=fs, ncol=3, loc='lower left', bbox_to_anchor=(-0.01, 1.0),
+                      handlelength=0.9, handletextpad=0.4, columnspacing=1.0, labelspacing=0.3)
+            letter(ax, 'a')
+            ## b
+            ax = fig.add_axes([0.55, 0.36, 0.42, 0.59])
+            y, yt, yl = 0, [], []
+            for g in glab:
+                for r in resp:
+                    left = 0
+                    for k, lab, col in classes:
+                        v = ct.loc[(g, r), lab]
+                        ax.barh(y, v, 0.84, left=left, color=col, lw=0)
+                        if v >= 8:
+                            ax.text(left + v / 2, y, f'{v:.0f}', ha='center', va='center', fontsize=fs,
+                                    color='white' if k == 2 else 'black')
+                        left += v
+                    yt.append(y)
+                    yl.append(r)
+                    y += 1
+                ax.text(0, y - 3.5, glab[g], ha='left', va='bottom', fontsize=fs)   ## type name above its bars
+                y += 1.0
+            ax.set_yticks(yt)
+            ax.set_yticklabels(yl, fontsize=fs)
+            ax.set_ylim(y - 1.4, -1.3)
+            ax.set_xlim(0, 100)
+            ax.tick_params(axis='y', length=0)
+            ax.tick_params(axis='x', labelsize=fs)
+            for sp_ in ax.spines.values():
+                sp_.set_visible(False)
+            ax.set_xlabel('Percentage of area (%)', fontsize=fs)
+            hs = [mpatches.Patch(color=col, label=lab) for _, lab, col in classes]
+            ax.legend(handles=hs, frameon=False, fontsize=fs, ncol=2, loc='lower left', bbox_to_anchor=(-0.01, 1.0),
+                      handlelength=1.0, columnspacing=1.2, labelspacing=0.3)
+            letter(ax, 'b')
+            ## c
+            ax = fig.add_axes([0.08, 0.36, 0.36, 0.32], projection=ccrs.PlateCarree())
+            ax.imshow(self.pix_map(X, 'code'), cmap=ListedColormap([c for _, _, c in classes]),
+                      norm=BoundaryNorm(np.arange(0.5, 5), 4), extent=self.extent, transform=ccrs.PlateCarree(),
+                      interpolation='nearest')
+            self.map_axes(ax, '', '')
+            ax.text(0.03, 0.03, 'Colours as in b', transform=ax.transAxes, fontsize=fs, va='bottom')
+            letter(ax, 'c')
+            ## d
+            order = list(cname) + ['none']
+            tick = ['Tree', 'Shrub', 'Annual\ngrass', 'Perennial\ngrass']
+            mlev = [0, 1, 2, 5, 10, 15, 20, 30, 50]
+            cmap = ListedColormap(plt.get_cmap('Purples')(np.linspace(0.08, 0.95, len(mlev) - 1)))
+            norm = BoundaryNorm(mlev, cmap.N)
+            out = []
+            for j, r in enumerate(resp):
+                S = X[X['response'] == r]
+                M = pd.crosstab(S['l'], S['g'], values=S['area_weight'], aggfunc='sum', normalize=True) * 100
+                M = M.reindex(index=order, columns=order).fillna(0.)
+                M.index.name, M.columns.name = 'largest_loss', 'largest_gain'
+                out.append(M.stack().rename('area_%').reset_index().assign(response=r))
+                M = M.to_numpy(dtype=float, copy=True)
+                M[range(4), range(4)] = np.nan
+                ax = fig.add_axes([0.13 + j * 0.29, 0.09, 0.26, 0.19])
+                ax.imshow(np.ma.masked_invalid(M), cmap=cmap, norm=norm, aspect='auto')
+                for i in range(5):
+                    for k in range(5):
+                        v = M[i, k]
+                        if np.isnan(v):
+                            ax.add_patch(plt.Rectangle((k - 0.5, i - 0.5), 1, 1, color='#E6E6E6'))
+                        ax.text(k, i, '\u2013' if np.isnan(v) else f'{v:.0f}' if v >= 0.5 else '<1' if v > 0 else '0',
+                                ha='center', va='center', fontsize=fs, color='white' if v >= 15 else 'black')
+                ax.set_xticks(np.arange(-0.5, 5), minor=True)
+                ax.set_yticks(np.arange(-0.5, 5), minor=True)
+                ax.grid(which='minor', color='white', lw=2)
+                ax.tick_params(which='both', length=0)
+                for sp_ in ax.spines.values():
+                    sp_.set_visible(False)
+                ax.set_xticks(range(5))
+                ax.set_xticklabels(tick + ['No subst.\ngain'], fontsize=fs, linespacing=0.9)
+                ax.set_yticks(range(5))
+                ax.set_yticklabels(tick + ['No subst.\nloss'] if j == 0 else [], fontsize=fs, linespacing=0.9)
+                ax.set_title(r, fontsize=fs, loc='left')
+                if j == 0:
+                    ax.set_ylabel('Largest loss', fontsize=fs)
+                    letter(ax, 'd')
+                if j == 1:
+                    ax.set_xlabel('Largest gain', fontsize=fs)
+            pd.concat(out).to_csv(self.outdir + f'{name}_gain_x_loss.csv', index=False)
+            self.min_font(fig)
+            plt.savefig(self.outdir + f'{name}.png', dpi=300, bbox_inches='tight')
+            plt.savefig(self.outdir + f'{name}.pdf', bbox_inches='tight')
+            plt.savefig(this_root + rf'coworkplayground\figures\{name}.pdf', bbox_inches='tight')
+            plt.close()
+        print('saved', name)
+
+    def fig_composition_by_type_SI(self, thr=1.0):
+        ## 2026-12-24 (Wen): SI, the gain x loss matrices of Fig. 4d for each vegetation type (rows = LAI response,
+        ##   columns = vegetation type; area % of that type x response; n = pixels), same rule as Fig. 4d
+        ## output: FigS_composition_by_type.png / .pdf, _gain_x_loss.csv (+ sig: both trends also p < 0.05)
+        from matplotlib.colors import ListedColormap, BoundaryNorm
+        name = 'FigS_composition_by_type'
+        fs = self.map_fs + 1
+        X = T.load_df(this_root + rf'Result2\03_response\MODIS_Terra_fig5\\' + 'fig3_cover_change.df')
+        comp = ['TRE', 'SHR', 'AFG', 'PFG']
+        cname = np.array(['Tree', 'Shrub', 'Annual grass', 'Perennial grass'])
+        X = X[X[[f'tr_{c}' for c in comp]].notna().all(axis=1)].copy()
+        tr = X[[f'tr_{c}' for c in comp]].values * 10
+        p = X[[f'p_{c}' for c in comp]].values
+        ig, il, k_ = tr.argmax(axis=1), tr.argmin(axis=1), np.arange(len(X))
+        X['g'] = np.where(tr[k_, ig] >= thr, cname[ig], 'none')
+        X['l'] = np.where(tr[k_, il] <= -thr, cname[il], 'none')
+        X['sig'] = (p[k_, ig] < 0.05) & (p[k_, il] < 0.05)
+        order = list(cname) + ['none']
+        tick = ['Tree', 'Shrub', 'Annual\ngrass', 'Perennial\ngrass']
+        glab = {'Forest': 'Forest', 'Savanna': 'Savanna', 'Shrub': 'Shrubland', 'Grass annual': 'Annual grassland',
+                'Grass perennial': 'Perennial grassland'}
+        mlev = [0, 1, 2, 5, 10, 15, 20, 30, 50, 100]
+        cmap = ListedColormap(plt.get_cmap('Purples')(np.linspace(0.08, 0.95, len(mlev) - 1)))
+        norm = BoundaryNorm(mlev, cmap.N)
+        out = []
+        with plt.rc_context(self.font):
+            fig, axs = plt.subplots(3, 5, figsize=(22, 14.5), gridspec_kw={'wspace': 0.06, 'hspace': 0.16})
+            for i0, r in enumerate(['Greening', 'Weak change', 'Browning']):
+                for j, g in enumerate(glab):
+                    ax = axs[i0, j]
+                    S = X[(X['response'] == r) & (X['group5'] == g)]
+                    ct = lambda w: pd.crosstab(S['l'], S['g'], values=w, aggfunc='sum').reindex(
+                        index=order, columns=order).fillna(0.) / S['area_weight'].sum() * 100
+                    M = ct(S['area_weight'])
+                    M.index.name, M.columns.name = 'largest_loss', 'largest_gain'
+                    out.append(pd.DataFrame({'area_%': M.stack(), 'area_%_both_p<0.05':
+                               ct(S['area_weight'] * S['sig']).rename_axis(index='largest_loss',
+                                                                          columns='largest_gain').stack()})
+                               .reset_index().assign(response=r, group=g, n_pix=len(S)))
+                    M = M.to_numpy(dtype=float, copy=True)
+                    M[range(4), range(4)] = np.nan
+                    ax.imshow(np.ma.masked_invalid(M), cmap=cmap, norm=norm, aspect='auto')
+                    for i in range(5):
+                        for k in range(5):
+                            v = M[i, k]
+                            if np.isnan(v):
+                                ax.add_patch(plt.Rectangle((k - 0.5, i - 0.5), 1, 1, color='#E6E6E6'))
+                            ax.text(k, i, '\u2013' if np.isnan(v) else f'{v:.0f}' if v >= 0.5 else '<1' if v > 0 else '0',
+                                    ha='center', va='center', fontsize=fs, color='white' if v >= 15 else 'black')
+                    ax.set_xticks(np.arange(-0.5, 5), minor=True)
+                    ax.set_yticks(np.arange(-0.5, 5), minor=True)
+                    ax.grid(which='minor', color='white', lw=2)
+                    ax.tick_params(which='both', length=0)
+                    ax.spines[:].set_visible(False)
+                    ax.set_xticks(range(5))
+                    ax.set_xticklabels(tick + ['No subst.\ngain'] if i0 == 2 else [], fontsize=fs, rotation=90,
+                                       linespacing=0.9)
+                    ax.set_yticks(range(5))
+                    ax.set_yticklabels(tick + ['No subst.\nloss'] if j == 0 else [], fontsize=fs, linespacing=0.9)
+                    ax.set_title((f'{glab[g]}\n' if i0 == 0 else '') + f'n = {len(S):,}', fontsize=fs, loc='left')
+                    if j == 0:
+                        ax.set_ylabel(f'{r}\nLargest loss', fontsize=fs)
+            axs[2, 2].set_xlabel('Largest gain', fontsize=fs)
+            pd.concat(out).to_csv(self.outdir + f'{name}_gain_x_loss.csv', index=False)
+            self.min_font(fig)
+            plt.savefig(self.outdir + f'{name}.png', dpi=300, bbox_inches='tight')
+            plt.savefig(self.outdir + f'{name}.pdf', bbox_inches='tight')
+            plt.savefig(this_root + rf'coworkplayground\figures\{name}.pdf', bbox_inches='tight')
+            plt.close()
+        print('saved', name)
+
+    def fig_browning_cover_SI(self, thr=1.0):
+        ## 2026-12-24 (Wen): SI, cover change of the browning pixels (MODIS GS LAI relative trend < -0.5 %/yr)
+        ## a RAP cover trend 2000-2024 in shrublands and grasslands (forests and savannas are in Fig. 4b), as Fig. 4b
+        ## b gain x loss matrices of the five vegetation types, as Fig. 4d (same thr, % cover per decade)
+        ## input: MODIS_Terra_fig5.py cover_trends_browning() -> fig5_cover_trends_5types.df, ..._regional_5types.csv
+        ## output: FigS_browning_cover.png / .pdf (+ coworkplayground\\figures), FigS_browning_cover_gain_x_loss.csv
+        from matplotlib.colors import ListedColormap, BoundaryNorm
+        f5 = this_root + rf'Result2\03_response\MODIS_Terra_fig5\\'
+        name = 'FigS_browning_cover'
+        fs = self.map_fs + 1
+        glab = {'Forest': 'Forest', 'Savanna': 'Savanna', 'Shrub': 'Shrubland', 'Grass annual': 'Annual grassland',
+                'Grass perennial': 'Perennial grassland'}
+        comp = ['TRE', 'SHR', 'AFG', 'PFG']
+        X = T.load_df(f5 + 'fig5_cover_trends_5types.df')
+        X = X[X['browning'] & X[[f'tr_{c}' for c in comp]].notna().all(axis=1)].copy()
+        tr = X[[f'tr_{c}' for c in comp]].values * 10
+        cats = np.array(['Tree', 'Shrub', 'Annual grass', 'Perennial grass'])
+        X['gain'] = np.where((tr >= thr).any(axis=1), cats[tr.argmax(axis=1)], 'none')
+        X['loss'] = np.where((tr <= -thr).any(axis=1), cats[tr.argmin(axis=1)], 'none')
+        order = list(cats) + ['none']
+        tick = ['Tree', 'Shrub', 'Annual\ngrass', 'Perennial\ngrass']
+        pc = pd.read_csv(f5 + 'fig5_cover_trends_regional_5types.csv')
+        pc = pc[pc['set'] == 'browning']
+        comps = [('F', 'Total cover', '#4A4F55'), ('TRE', 'Tree', '#5E7D5B'), ('SHR', 'Shrub', '#A3B18A'),
+                 ('AFG', 'Annual grass', '#E3B04B'), ('PFG', 'Perennial grass', '#B07A4F'),
+                 ('BGR', 'Bare ground', '#CFC6B8')]
+        with plt.rc_context(self.font):
+            fig = plt.figure(figsize=(20, 11))
+            gsp = fig.add_gridspec(2, 1, height_ratios=[0.9, 1], hspace=0.3)
+            ax = fig.add_subplot(gsp[0])
+            gs3 = ['Shrub', 'Grass annual', 'Grass perennial']
+            bw = 0.8 / len(comps)
+            ax.axhline(0, color='#555555', lw=1)
+            for i, g in enumerate(gs3):
+                for j, (v, lab, col) in enumerate(comps):
+                    mu, lo, hi = pc[(pc['group'] == g) & (pc['variable'] == v)][['mean', 'lo95', 'hi95']].values[0]
+                    xb = i + (j - (len(comps) - 1) / 2) * bw
+                    ax.bar(xb, mu, bw * 0.92, color=col, lw=0, label=lab if i == 0 else None, zorder=2)
+                    ax.errorbar(xb, mu, yerr=[[mu - lo], [hi - mu]], color='#333333', capsize=2.5, lw=1, zorder=3)
+                if i:
+                    ax.axvline(i - 0.5, color='#E4E7EB', lw=1, zorder=0)
+            ax.set_xticks(range(3))
+            ax.set_xticklabels([glab[g] for g in gs3], fontsize=fs)
+            ax.set_xlim(-0.55, 2.55)
+            ax.tick_params(axis='x', length=0)
+            ax.spines[['top', 'right']].set_visible(False)
+            ax.set_ylabel('Cover trend, 2000\u20132024\n(% cover per decade)', fontsize=fs)
+            ax.legend(frameon=False, fontsize=fs, loc='lower left', bbox_to_anchor=(-0.01, 1.0), ncol=6,
+                      handlelength=0.9, handletextpad=0.4, columnspacing=1.2)
+            ax.annotate('a', xy=(0, 1), xycoords='axes fraction', xytext=(-12, 4), textcoords='offset points',
+                        fontsize=fs + 6, fontweight='bold', va='bottom', ha='right')
+            sub = gsp[1].subgridspec(1, 5, wspace=0.06)
+            mlev = [0, 1, 2, 5, 10, 15, 20, 30, 50, 100]
+            cmap = ListedColormap(plt.get_cmap('Purples')(np.linspace(0.08, 0.95, len(mlev) - 1)))
+            norm = BoundaryNorm(mlev, cmap.N)
+            out = []
+            for j, g in enumerate(glab):
+                S = X[X['group5'] == g]
+                M = pd.crosstab(S['loss'], S['gain'], values=S['area_weight'], aggfunc='sum', normalize=True) * 100
+                M = M.reindex(index=order, columns=order).fillna(0.)
+                out.append(M.stack().rename('area_%').reset_index().assign(group=g, n_browning=len(S)))
+                M = M.to_numpy(dtype=float, copy=True)
+                M[range(4), range(4)] = np.nan
+                ax = fig.add_subplot(sub[0, j])
+                ax.imshow(np.ma.masked_invalid(M), cmap=cmap, norm=norm, aspect='equal')
+                for i in range(5):
+                    for k in range(5):
+                        v = M[i, k]
+                        if np.isnan(v):
+                            ax.add_patch(plt.Rectangle((k - 0.5, i - 0.5), 1, 1, color='#E6E6E6'))
+                            ax.text(k, i, '\u2013', ha='center', va='center', fontsize=fs)
+                            continue
+                        ax.text(k, i, f'{v:.0f}' if v >= 0.5 else ('<1' if v > 0 else '0'), ha='center', va='center',
+                                fontsize=fs, color='white' if v >= 20 else 'black')
+                ax.set_xticks(np.arange(-0.5, 5), minor=True)
+                ax.set_yticks(np.arange(-0.5, 5), minor=True)
+                ax.grid(which='minor', color='white', lw=2)
+                ax.tick_params(which='both', length=0)
+                for sp_ in ax.spines.values():
+                    sp_.set_visible(False)
+                ax.set_xticks(range(5))
+                ax.set_xticklabels(tick + ['No substantial\ngain'], fontsize=fs, rotation=90, linespacing=0.9)
+                ax.set_yticks(range(5))
+                ax.set_yticklabels(tick + ['No substantial\nloss'] if j == 0 else [], fontsize=fs, linespacing=0.9)
+                ax.set_title(f'{glab[g]}\n(n = {len(S):,})', fontsize=fs, loc='left')
+                if j == 0:
+                    ax.set_ylabel('Largest loss', fontsize=fs)
+                    ax.annotate('b', xy=(0, 1), xycoords='axes fraction', xytext=(-12, 4), textcoords='offset points',
+                                fontsize=fs + 6, fontweight='bold', va='bottom', ha='right')
+                if j == 2:
+                    ax.set_xlabel('Largest gain', fontsize=fs)
+            pd.concat(out).to_csv(self.outdir + f'{name}_gain_x_loss.csv', index=False)
+            self.min_font(fig)
+            plt.savefig(self.outdir + f'{name}.png', dpi=300, bbox_inches='tight')
+            plt.savefig(self.outdir + f'{name}.pdf', bbox_inches='tight')
+            plt.savefig(this_root + rf'coworkplayground\figures\{name}.pdf', bbox_inches='tight')
             plt.close()
         print('saved', name)
 

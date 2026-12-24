@@ -554,7 +554,7 @@ class MODIS_Terra_fig5():
         print(tab[tab['set'] == 'greening'].pivot_table(index=['group', 'variable'], columns='metric',
                                                         values='mean').round(2).to_string())
 
-    def cover_trends(self, n_boot=1000):
+    def cover_trends(self, n_boot=1000, tag=''):
         ## 2026-12-23 (Wen): main Fig. 4 analysis on 2000-2024 (as Figs. 2, 3 and the greening definition), RAP cover
         ##   trend of each plant group per pixel; the comparisons with 1986-1999 / 2000-2004 go to the SI
         ## per pixel: OLS slope (% cover per yr) and two-sided t-test p of the annual RAP cover 2000-2024 of tree
@@ -564,6 +564,8 @@ class MODIS_Terra_fig5():
         ##   bootstrap (blocks resampled n_boot times), per decade (x 10)
         ## output: fig5_cover_trends.df (pix: group5, greening, lat, lon, area_weight, tr_X, p_X),
         ##   fig5_cover_trends_regional.csv (set, group, variable, mean, lo95, hi95, n_pix, unit)
+        ## 2026-12-24: tag = suffix of the output files; with a tag the set 'browning' (MODIS GS LAI relative trend
+        ##   < -0.5 %/yr, as Fig. 2c) is added; called by cover_trends_browning(), the default output is unchanged
         from scipy import stats
         rng = np.random.default_rng(0)
         d = self.pixels()
@@ -574,6 +576,7 @@ class MODIS_Terra_fig5():
         rap['RAP_F'] = rap[comps].sum(axis=1).clip(upper=100)
         bands = [b for b in ['F', 'TRE', 'SHR', 'AFG', 'PFG', 'BGR', 'LTR'] if f'RAP_{b}' in rap.columns]
         out = d[['group5', 'greening', 'lat', 'lon', 'area_weight']].copy()
+        out['browning'] = d['LAI_GS_trend_rel'] < -self.greening_thr   ## 2026-12-24
         x = yrs - yrs.mean()
         for b in bands:
             M = rap.pivot_table(index='pix', columns='year', values=f'RAP_{b}').reindex(index=d.index, columns=yrs)
@@ -594,10 +597,10 @@ class MODIS_Terra_fig5():
             out[f'tr_{b}'] = np.where(ok, slope, np.nan)
             out[f'p_{b}'] = np.where(ok, p, np.nan)
         del rap
-        T.save_df(out, self.outdir + 'fig5_cover_trends.df')
+        T.save_df(out, self.outdir + f'fig5_cover_trends{tag}.df')
         rows = []
-        for sset in ['greening', 'all']:
-            S0 = out[out['greening']] if sset == 'greening' else out
+        for sset in ['greening', 'all'] + (['browning'] if tag else []):   ## 2026-12-24: + browning
+            S0 = out if sset == 'all' else out[out[sset]]
             for g in self.groups:
                 S = S0[S0['group5'] == g]
                 if len(S) < 10:
@@ -617,8 +620,73 @@ class MODIS_Terra_fig5():
                                  'lo95': np.nanpercentile(bs, 2.5), 'hi95': np.nanpercentile(bs, 97.5),
                                  'n_pix': int(np.isfinite(v).sum()), 'unit': '% cover per decade'})
         tab = pd.DataFrame(rows)
-        tab.to_csv(self.outdir + 'fig5_cover_trends_regional.csv', index=False)
+        tab.to_csv(self.outdir + f'fig5_cover_trends_regional{tag}.csv', index=False)
         print(tab.round(2).to_string())
+
+    def cover_vs_within(self, n_boot=1000):
+        ## 2026-12-24 (Wen): new Fig. 3, changes in vegetation cover underlying greening and browning, five vegetation types
+        ## per pixel, 2000-2024, OLS: ln LAI = ln F + ln(LAI / F) (F = RAP total cover, as Fig. 4a), slopes x 1000 (% per
+        ##   decade): h_obs = h_cover + h_within (>= 15 years); tr_F, tr_BGR (% cover per decade) from
+        ##   fig5_cover_trends_5types.df; run cover_trends_browning() first
+        ## LAI response as Fig. 2c: Greening > +0.5, Browning < -0.5 %/yr, else Weak change
+        ## regional: area-weighted mean, 95 % CI of a 1 deg block bootstrap, all types together and each type
+        ## output: fig3_cover_change.df, fig3_cover_change_regional.csv
+        rng = np.random.default_rng(0)
+        X = T.load_df(self.outdir + 'fig5_cover_trends_5types.df')
+        yrs = np.arange(2000, 2025)
+        pix = set(X.index)
+        gs = T.load_df(self.gs_dir + 'GS_MODIS_Terra.df')
+        lai = gs[gs['pix'].isin(pix)].pivot_table(index='pix', columns='year', values='GS_LAI')
+        lai = lai.reindex(index=X.index, columns=yrs).values.astype(float)
+        del gs
+        rap = T.load_df(self.rap_dff)
+        rap = rap[rap['pix'].isin(pix) & rap['year'].between(2000, 2024)].copy()
+        rap['F'] = rap[['RAP_TRE', 'RAP_SHR', 'RAP_PFG', 'RAP_AFG']].sum(axis=1).clip(upper=100) / 100
+        F = rap.pivot_table(index='pix', columns='year', values='F').reindex(index=X.index, columns=yrs)
+        F = F.values.astype(float)
+        del rap
+        ok = np.isfinite(lai) & (lai > 0) & np.isfinite(F) & (F > 0)
+        with warnings.catch_warnings(), np.errstate(all='ignore'):
+            warnings.simplefilter('ignore', RuntimeWarning)
+            x = np.where(ok, yrs, np.nan)
+            x = x - np.nanmean(x, axis=1, keepdims=True)
+            slope = lambda v: np.nansum(x * np.where(ok, v, np.nan), axis=1) / np.nansum(x ** 2, axis=1) * 1000
+            X['h_obs'], X['h_cover'] = slope(np.log(lai)), slope(np.log(F))
+        X['h_within'] = X['h_obs'] - X['h_cover']
+        X.loc[ok.sum(axis=1) < 15, ['h_obs', 'h_cover', 'h_within']] = np.nan
+        X['response'] = np.where(X['greening'], 'Greening', np.where(X['browning'], 'Browning', 'Weak change'))
+        X['cov'], X['bare'] = X['tr_F'] * 10, X['tr_BGR'] * 10
+        T.save_df(X, self.outdir + 'fig3_cover_change.df')
+        rows = []
+        for g in ['All', 'Forest', 'Savanna', 'Shrub', 'Grass annual', 'Grass perennial']:
+            for r in ['Greening', 'Weak change', 'Browning']:
+                S = X[(X['response'] == r) & ((X['group5'] == g) | (g == 'All'))]
+                blk = np.floor(S['lat'].values).astype(int) * 1000 + np.floor(S['lon'].values).astype(int)
+                ub, inv = np.unique(blk, return_inverse=True)
+                Cn = np.vstack([np.bincount(rng.integers(0, len(ub), len(ub)), minlength=len(ub))
+                                for _ in range(n_boot)])
+                for v in ['h_obs', 'h_cover', 'h_within', 'cov', 'bare']:
+                    y = S[v].values
+                    w = S['area_weight'].values * np.isfinite(y)
+                    num = np.bincount(inv, weights=w * np.nan_to_num(y), minlength=len(ub))
+                    den = np.bincount(inv, weights=w, minlength=len(ub))
+                    with np.errstate(invalid='ignore', divide='ignore'):
+                        bs = (Cn @ num) / (Cn @ den)
+                    rows.append({'group': g, 'response': r, 'variable': v, 'mean': num.sum() / den.sum(),
+                                 'lo95': np.nanpercentile(bs, 2.5), 'hi95': np.nanpercentile(bs, 97.5),
+                                 'n_pix': int((w > 0).sum())})
+        tab = pd.DataFrame(rows)
+        tab.to_csv(self.outdir + 'fig3_cover_change_regional.csv', index=False)
+        print(tab.pivot(index=['group', 'response', 'n_pix'], columns='variable', values='mean').round(2).to_string())
+
+    def cover_trends_browning(self):
+        ## 2026-12-24 (Wen): the same RAP cover trends for the browning pixels, all five vegetation types (Forest and
+        ##   Savanna: Fig. 4b; Shrub, Grass annual, Grass perennial: SI)
+        ## output: fig5_cover_trends_5types.df, fig5_cover_trends_regional_5types.csv (sets greening / all / browning)
+        groups = self.groups
+        self.groups = ['Forest', 'Savanna', 'Shrub', 'Grass annual', 'Grass perennial']
+        self.cover_trends(tag='_5types')
+        self.groups = groups
 
     def pace(self, n_boot=1000):
         ## 2026-12-22 (Wen): two questions for the cover / LAI figure, megadrought years only (no 1982-1999 trends):
@@ -1254,7 +1322,9 @@ class MODIS_Terra_fig5():
 def main():
     ## MODIS_Terra_fig5().run()   ## full Fig. 5 analysis
     ## MODIS_Terra_fig5().pace()   ## (done) 2026-12-22: recovery vs gain (5-year steps) and pace of greening (2005-14 vs 2015-24)
-    MODIS_Terra_fig5().cover_trends()   ## 2026-12-23: RAP cover trends 2000-2024 per plant group (main Fig. 4)
+    # MODIS_Terra_fig5().cover_trends()   ## (done) 2026-12-23: RAP cover trends 2000-2024 per plant group (main Fig. 4)
+    MODIS_Terra_fig5().cover_trends_browning()   ## 2026-12-24: + browning pixels, five vegetation types (Fig. 4b, SI)
+    MODIS_Terra_fig5().cover_vs_within()   ## 2026-12-24: new Fig. 3, cover vs within-cover change of LAI
     pass
 
 
