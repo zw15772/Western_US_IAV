@@ -554,6 +554,203 @@ class MODIS_Terra_fig5():
         print(tab[tab['set'] == 'greening'].pivot_table(index=['group', 'variable'], columns='metric',
                                                         values='mean').round(2).to_string())
 
+    def cover_trends(self, n_boot=1000):
+        ## 2026-12-23 (Wen): main Fig. 4 analysis on 2000-2024 (as Figs. 2, 3 and the greening definition), RAP cover
+        ##   trend of each plant group per pixel; the comparisons with 1986-1999 / 2000-2004 go to the SI
+        ## per pixel: OLS slope (% cover per yr) and two-sided t-test p of the annual RAP cover 2000-2024 of tree
+        ##   (TRE), shrub (SHR), annual grass (AFG), perennial grass (PFG), bare ground (BGR), litter (LTR) and total
+        ##   cover F = TRE + SHR + PFG + AFG (clipped at 100); pixels with < 20 of the 25 years left NaN for that band
+        ## regional: area-weighted mean slope per set (greening / all) x vegetation type, 95 % CI of a 1 deg block
+        ##   bootstrap (blocks resampled n_boot times), per decade (x 10)
+        ## output: fig5_cover_trends.df (pix: group5, greening, lat, lon, area_weight, tr_X, p_X),
+        ##   fig5_cover_trends_regional.csv (set, group, variable, mean, lo95, hi95, n_pix, unit)
+        from scipy import stats
+        rng = np.random.default_rng(0)
+        d = self.pixels()
+        yrs = np.arange(2000, 2025)
+        rap = T.load_df(self.rap_dff)
+        rap = rap[rap['pix'].isin(set(d.index)) & rap['year'].between(2000, 2024)].copy()
+        comps = ['RAP_TRE', 'RAP_SHR', 'RAP_PFG', 'RAP_AFG']
+        rap['RAP_F'] = rap[comps].sum(axis=1).clip(upper=100)
+        bands = [b for b in ['F', 'TRE', 'SHR', 'AFG', 'PFG', 'BGR', 'LTR'] if f'RAP_{b}' in rap.columns]
+        out = d[['group5', 'greening', 'lat', 'lon', 'area_weight']].copy()
+        x = yrs - yrs.mean()
+        for b in bands:
+            M = rap.pivot_table(index='pix', columns='year', values=f'RAP_{b}').reindex(index=d.index, columns=yrs)
+            M = M.values.astype(float)
+            fin = np.isfinite(M)
+            n = fin.sum(axis=1)
+            xm = np.where(fin, x, np.nan)
+            xc = xm - np.nanmean(xm, axis=1, keepdims=True)
+            with warnings.catch_warnings():
+                warnings.simplefilter('ignore', RuntimeWarning)
+                yc = M - np.nanmean(M, axis=1, keepdims=True)
+                sxx = np.nansum(xc ** 2, axis=1)
+                slope = np.nansum(xc * yc, axis=1) / sxx
+                res = yc - slope[:, None] * xc
+                se = np.sqrt(np.nansum(res ** 2, axis=1) / (n - 2) / sxx)
+                p = 2 * stats.t.sf(np.abs(slope / se), n - 2)
+            ok = n >= 20
+            out[f'tr_{b}'] = np.where(ok, slope, np.nan)
+            out[f'p_{b}'] = np.where(ok, p, np.nan)
+        del rap
+        T.save_df(out, self.outdir + 'fig5_cover_trends.df')
+        rows = []
+        for sset in ['greening', 'all']:
+            S0 = out[out['greening']] if sset == 'greening' else out
+            for g in self.groups:
+                S = S0[S0['group5'] == g]
+                if len(S) < 10:
+                    continue
+                blk = (np.floor(S['lat']).astype(int).astype(str) + '_' + np.floor(S['lon']).astype(int).astype(str))
+                ub, inv = np.unique(blk.values, return_inverse=True)
+                Cn = np.vstack([np.bincount(rng.integers(0, len(ub), len(ub)), minlength=len(ub))
+                                for _ in range(n_boot)])
+                for b in bands:
+                    v = S[f'tr_{b}'].values * 10
+                    w = S['area_weight'].values * np.isfinite(v)
+                    num = np.bincount(inv, weights=w * np.nan_to_num(v), minlength=len(ub))
+                    den = np.bincount(inv, weights=w, minlength=len(ub))
+                    with np.errstate(invalid='ignore', divide='ignore'):
+                        bs = (Cn @ num) / (Cn @ den)
+                    rows.append({'set': sset, 'group': g, 'variable': b, 'mean': num.sum() / den.sum(),
+                                 'lo95': np.nanpercentile(bs, 2.5), 'hi95': np.nanpercentile(bs, 97.5),
+                                 'n_pix': int(np.isfinite(v).sum()), 'unit': '% cover per decade'})
+        tab = pd.DataFrame(rows)
+        tab.to_csv(self.outdir + 'fig5_cover_trends_regional.csv', index=False)
+        print(tab.round(2).to_string())
+
+    def pace(self, n_boot=1000):
+        ## 2026-12-22 (Wen): two questions for the cover / LAI figure, megadrought years only (no 1982-1999 trends):
+        ##   (1) recovery to, or gain beyond, the pre-megadrought level: five 5-year window means (2000-2004 ... 2020-2024)
+        ##       relative to the 1986-1999 mean (LAI: % of the 1986-1999 mean, ratio of area-weighted means; cover: pp)
+        ##   (2) did greening slow down, stay the same or speed up: Sen slope of the regional series 2005-2014 vs
+        ##       2015-2024 (2000-2004 left out: the rebound after the initial decline would look like a fast early
+        ##       pace), dslope = late - early; the same without 2023 (wet year); slope 2000-2024 for reference
+        ## regional series = area-weighted mean per year over the pixels of a set x vegetation type (pixels without a
+        ##   value in a year left out of that year); 95 % CI and p from a 1 deg x 1 deg block bootstrap (blocks resampled,
+        ##   the whole series rebuilt each time); p = 2 x the smaller share of bootstrap values on one side of 0
+        ## variables: GS LAI of SNU (main), GLOBMAP (to 2023), GIMMS (to 2020, no late slope), MODIS (2000-2024 only:
+        ##   % of its 2000-2024 mean, slopes and window steps only); RAP total cover F and plant groups (pp)
+        ## sets: greening (as Fig. 5), weak, all (no selection on the LAI trend; checks that the result is not made by
+        ##   the selection)
+        ## output: fig5_pace.csv (set, group, variable, metric, mean, lo95, hi95, p_boot, unit),
+        ##   fig5_pace_series.csv (set, group, variable, year, value: the transformed regional series)
+        rng = np.random.default_rng(0)
+        d = self.pixels()
+        yrs = self.years
+        modis = self.arrays(d)[1]
+        L = self.lai_long_gs(d)
+        rap = T.load_df(self.rap_dff)
+        rap = rap[rap['pix'].isin(set(d.index))].copy()
+        comps = ['RAP_TRE', 'RAP_SHR', 'RAP_PFG', 'RAP_AFG']
+        rap['RAP_F'] = rap[comps].sum(axis=1).clip(upper=100)
+        cube = {c.replace('RAP_', ''): rap.pivot_table(index='pix', columns='year', values=c)
+                .reindex(index=d.index, columns=yrs).values.astype(float) for c in comps + ['RAP_F']}
+        del rap
+        V = [('LAI_SNU', L.get('SNU'), 'rel_pre'), ('LAI_GLOBMAP', L.get('GLOBMAP'), 'rel_pre'),
+             ('LAI_GIMMS', L.get('GIMMS'), 'rel_pre'), ('LAI_MODIS', modis, 'rel_mean')]
+        V += [(k, cube[k], 'pp') for k in ['F', 'TRE', 'SHR', 'AFG', 'PFG']]
+        V = [v for v in V if v[1] is not None]
+        unit = {'rel_pre': '% of 1986-1999', 'rel_mean': '% of 2000-2024', 'pp': '% cover'}
+        per = lambda a, b: (yrs >= a) & (yrs <= b)
+        windows = [(2000, 2004), (2005, 2009), (2010, 2014), (2015, 2019), (2020, 2024)]
+        segs = [('2000_2024', (2000, 2024)), ('2005_2014', (2005, 2014)), ('2015_2024', (2015, 2024))]
+        sets = {'greening': d['greening'].values,
+                'weak': (d['LAI_GS_trend_rel'].abs() <= self.greening_thr).values,
+                'all': np.ones(len(d), bool)}
+        rows, ser = [], []
+        for sset, msk in sets.items():
+            for g in self.groups:
+                idx = np.where(msk & (d['group5'] == g).values)[0]
+                if len(idx) < 10:
+                    continue
+                S = d.iloc[idx]
+                blk = (np.floor(S['lat']).astype(int).astype(str) + '_' + np.floor(S['lon']).astype(int).astype(str)).values
+                ub, inv = np.unique(blk, return_inverse=True)
+                nb = len(ub)
+                C = np.vstack([np.ones(nb)] + [np.bincount(rng.integers(0, nb, nb), minlength=nb) for _ in range(n_boot)])
+                w = S['area_weight'].values.astype(float)
+                for name, A, mode in V:
+                    Y = self.pace_series(A[idx], w, inv, nb, C)   ## (1 + n_boot) x year, row 0 = all blocks once
+                    Y = self.pace_transform(Y, mode, per)
+                    for j, y in enumerate(yrs):
+                        if np.isfinite(Y[0, j]):
+                            ser.append({'set': sset, 'group': g, 'variable': name, 'year': int(y), 'value': Y[0, j]})
+                    M = {}
+                    st = []
+                    for a, b in windows:
+                        m = per(a, b)
+                        ok = np.isfinite(Y[:, m]).sum(axis=1) >= 3
+                        with warnings.catch_warnings():
+                            warnings.simplefilter('ignore', RuntimeWarning)
+                            v = np.where(ok, np.nanmean(Y[:, m], axis=1), np.nan)
+                        M[f'step_{a}_{b}'] = v
+                        st.append((f'{a}_{b}', v))
+                    for (k0, v0), (k1, v1) in zip(st[:-1], st[1:]):
+                        M[f'inc_{k0}_to_{k1}'] = v1 - v0
+                    for tag, drop in [('', None), ('_no2023', 2023)]:
+                        Yd = Y.copy()
+                        if drop is not None:
+                            Yd[:, yrs == drop] = np.nan
+                        for sn, (a, b) in segs:
+                            m = per(a, b)
+                            M[f'slope_{sn}{tag}'] = self.sen_rows(Yd[:, m], yrs[m].astype(float),
+                                                                  min_n=8 if b - a < 15 else 15)
+                        M[f'dslope{tag}'] = M[f'slope_2015_2024{tag}'] - M[f'slope_2005_2014{tag}']
+                    for met, v in M.items():
+                        bs = v[1:][np.isfinite(v[1:])]
+                        p = 2 * min((bs > 0).mean(), (bs < 0).mean()) if len(bs) else np.nan
+                        u = unit[mode] + (' per yr' if 'slope' in met else '')
+                        rows.append({'set': sset, 'group': g, 'variable': name, 'metric': met, 'mean': v[0],
+                                     'lo95': np.percentile(bs, 2.5) if len(bs) else np.nan,
+                                     'hi95': np.percentile(bs, 97.5) if len(bs) else np.nan,
+                                     'p_boot': min(p, 1.0), 'n_pix': len(idx), 'unit': u})
+        tab = pd.DataFrame(rows)
+        tab.to_csv(self.outdir + 'fig5_pace.csv', index=False)
+        pd.DataFrame(ser).to_csv(self.outdir + 'fig5_pace_series.csv', index=False)
+        show = tab[tab['variable'].isin(['LAI_SNU', 'LAI_MODIS', 'F']) & tab['set'].isin(['greening', 'all'])]
+        show = show[show['metric'].str.startswith('step') | show['metric'].str.contains('slope')]
+        print(show.pivot_table(index=['set', 'variable', 'group'], columns='metric', values='mean').round(2).T.to_string())
+        print(tab[tab['metric'].str.startswith('dslope')][['set', 'group', 'variable', 'metric', 'mean', 'lo95', 'hi95',
+                                                           'p_boot']].round(3).to_string())
+
+    @staticmethod
+    def pace_series(A, w, inv, nb, C):
+        ## 2026-12-22: area-weighted regional series for many block resamples at once: block sums of w x A and of w
+        ##   (only where A is finite), then series = (C @ sum wA) / (C @ sum w), C = block counts per resample
+        fin = np.isfinite(A)
+        num = np.zeros((nb, A.shape[1]))
+        den = np.zeros((nb, A.shape[1]))
+        np.add.at(num, inv, np.where(fin, w[:, None] * np.nan_to_num(A), 0.0))
+        np.add.at(den, inv, np.where(fin, w[:, None], 0.0))
+        with np.errstate(invalid='ignore', divide='ignore'):
+            Y = (C @ num) / (C @ den)
+        Y[~np.isfinite(Y)] = np.nan
+        return Y
+
+    @staticmethod
+    def pace_transform(Y, mode, per):
+        ## 2026-12-22: rel_pre = % change from the 1986-1999 mean of the series; rel_mean = % of the 2000-2024 mean
+        ##   (MODIS); pp = difference from the 1986-1999 mean (cover, percentage points)
+        m = per(1986, 1999) if mode in ('rel_pre', 'pp') else per(2000, 2024)
+        ok = np.isfinite(Y[:, m]).sum(axis=1) >= (10 if mode != 'rel_mean' else 20)
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore', RuntimeWarning)
+            base = np.where(ok, np.nanmean(Y[:, m], axis=1), np.nan)[:, None]
+        if mode == 'pp':
+            return Y - base
+        return (Y / base - 1) * 100
+
+    @staticmethod
+    def sen_rows(Y, x, min_n=8):
+        ## 2026-12-22: Sen slope of each row (median of all pairwise slopes, NaN pairs left out); NaN if < min_n values
+        i, j = np.triu_indices(len(x), 1)
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore', RuntimeWarning)
+            s = np.nanmedian((Y[:, j] - Y[:, i]) / (x[j] - x[i]), axis=1)
+        return np.where(np.isfinite(Y).sum(axis=1) >= min_n, s, np.nan)
+
     def precip_wy(self, d):
         ## 2026-12-19: water-year precipitation (mm) of year t = Oct (t-1) - Sep (t), 1982-2024, cached (fig5_pwy.npy)
         f = self.outdir + 'fig5_pwy.npy'
@@ -1055,7 +1252,9 @@ class MODIS_Terra_fig5():
 
 
 def main():
-    MODIS_Terra_fig5().run()
+    ## MODIS_Terra_fig5().run()   ## full Fig. 5 analysis
+    ## MODIS_Terra_fig5().pace()   ## (done) 2026-12-22: recovery vs gain (5-year steps) and pace of greening (2005-14 vs 2015-24)
+    MODIS_Terra_fig5().cover_trends()   ## 2026-12-23: RAP cover trends 2000-2024 per plant group (main Fig. 4)
     pass
 
 

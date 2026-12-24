@@ -458,6 +458,49 @@ class GOME2B_SIF(LHSIF_base):
                     temp_dic = {}
         np.save(self.dicdir + rf'per_pix_dic_%03d' % 0, temp_dic)
 
+    def regional(self):
+        ## 2026-12-20: growing-season SIF over the megadrought region, as Figure 1 / VOD_processing.LPDR_regional:
+        ##   megadrought pixels (mean SPEI24 2000-2024 < -0.5), GS mean over each pixel's MODIS main-season months
+        ##   (half rule) from dic\{sat}\; only pixels with every year of the record (no change in composition);
+        ##   relative change = area-weighted regional mean of year t / its mean over the record - 1 (%) (ratio of
+        ##   means, as the 0.5 deg SIF is noisy and can be near zero in single pixels)
+        ## output: {R2}\04_water_carbon\LPDR\{sat}_GS_regional_megadrought.csv (SIF in mW/m2/sr/nm, rel in %)
+        from MODIS_Terra_GS_extraction import MODIS_Terra_GS_extraction
+        outdir = this_root + rf'Result2\04_water_carbon\LPDR\\'
+        T.mk_dir(outdir, force=True)
+        outf = outdir + f'{self.sat}_GS_regional_megadrought.csv'
+        md_dir = this_root + rf'Result2\01_drought\MODIS_Terra_megadrought\\'
+        gs_dir = this_root + rf'Result2\02_vegetation\MODIS_Terra_GS\\'
+        d = T.load_df(md_dir + 'megadrought_SPEI24.df')
+        d = d[d['megadrought']]
+        years = np.arange(1982, 2025)
+        y0, y1 = self.dic_year_list[0], self.dic_year_list[-1]
+        E = MODIS_Terra_GS_extraction()
+        E.year_list = list(years)
+        gs = T.load_df(gs_dir + 'growing_season_MODIS_Terra.df').loc[d.index]
+        window_dic = E.monthly_window(gs)
+        spatial_dic = T.load_npy_dir(self.dicdir)
+        n = len(self.dic_year_list) * 12
+        arr = np.full((len(d), n), np.nan, dtype=np.float32)
+        for i, pix in enumerate(d.index):
+            v = spatial_dic.get(pix)
+            if v is not None and len(v) == n:
+                arr[i] = np.array(v, dtype=float)
+        del spatial_dic
+        v = E.window_mean(arr, window_dic, d.index, y0)
+        rec = (years >= y0) & (years <= y1)
+        v[:, ~rec] = np.nan
+        full = np.all(np.isfinite(v[:, rec]), axis=1)
+        w = d['area_weight'].values
+        print(self.sat, '| megadrought pixels:', len(d), '| with every year', y0, '-', y1, ':', int(full.sum()))
+        sif = np.full(len(years), np.nan)
+        sif[rec] = np.sum(v[full][:, rec] * w[full, None], axis=0) / np.sum(w[full])
+        out = pd.DataFrame({'SIF': sif, 'rel': (sif / np.nanmean(sif) - 1) * 100}, index=years)
+        out.index.name = 'year'
+        out.to_csv(outf)
+        print(out.loc[y0:y1].round(4).to_string())
+        return out
+
     def box_series(self):
         ## study-box monthly mean of the clipped 0.5 deg tifs and the summer (Jul-Oct) mean per year (first look)
         lon0, lon1, lat0, lat1 = self.study_box
@@ -501,8 +544,10 @@ def main():
     ## 6: growing_season_extraction.py, GS_SIF_LHSIF().run() -> GS_LHSIF{WIN}.df
     # LHSIF_GS_time_series().run()   ## 7: growing-season SIF time series -> {R2}\02_vegetation\LHSIF\
     ## 2026-12-20: independent SIF checks of the post-2019 LHSIF decline (download -> inspect first)
-    GOME2B_SIF().run()   ## SIFTER v3 monthly, from Wen's zips in Data\GOME2_SIF\tif\
-    GOME2C_SIF().run()
+    # GOME2B_SIF().run()   ## (done) SIFTER v3 monthly, from Wen's zips in Data\GOME2_SIF\tif\
+    # GOME2C_SIF().run()   ## (done)
+    GOME2B_SIF().regional()   ## 2026-12-20: GS SIF over the megadrought region (SI check of the LHSIF drop)
+    GOME2C_SIF().regional()
 
 
 if __name__ == '__main__':

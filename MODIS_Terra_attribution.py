@@ -40,6 +40,25 @@ from __Global__ import *
 import warnings
 
 
+def min_font(fig, width_mm=183, min_pt=6.0, letter_pt=8.0):
+    ## 2026-12-23 (Wen, paper figure standard): every text at least min_pt once the figure is printed width_mm wide
+    ##   (183 mm = full page width); only raises sizes; call just before the first savefig
+    import matplotlib.text as mtext
+    fig.canvas.draw()
+    w_in = fig.get_tightbbox(fig.canvas.get_renderer()).width
+    floor = min_pt * w_in / (width_mm / 25.4)
+    ## 2026-12-23 (Wen): panel letters (single bold a-z) at letter_pt once printed, larger and smaller ones
+    ##   both set to it (they were too large)
+    scale = w_in / (width_mm / 25.4)
+    for t in fig.findobj(mtext.Text):
+        s_ = t.get_text().strip()
+        if len(s_) == 1 and 'a' <= s_ <= 'z' and t.get_fontweight() in ('bold', 700):
+            t.set_fontsize(letter_pt * scale)
+        elif s_ and t.get_fontsize() < floor:
+            t.set_fontsize(floor)
+    return floor
+
+
 class Elevation_download():
     ## 2026-12-16: GMTED2010 (7.5 arc-second) mean elevation, area mean to the template grid, from GEE
     def __init__(self):
@@ -573,6 +592,7 @@ class MODIS_Terra_attribution(MODIS_Terra_drivers):
         fig.suptitle(f'{g}, megadrought area: drivers of the GS LAI trend 2000-2024 (XGBoost)', fontsize=fs + 2)
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
+            min_font(plt.gcf())   ## 2026-12-23: paper figure standard, every text >= 6 pt at 183 mm
             plt.savefig(self.outdir + f'Fig_attribution_{self.tag(g)}.png', dpi=300, bbox_inches='tight')
             plt.savefig(self.outdir + f'Fig_attribution_{self.tag(g)}.pdf', bbox_inches='tight')
         plt.close()
@@ -624,8 +644,10 @@ class MODIS_Terra_attribution_all(MODIS_Terra_attribution):
         self.cat_text_colors = {'Vegetation structure': '#5E7D5B', 'Background environment': '#6E6489',
                                 'Hydroclimatic change': '#A0635A', 'Drought exposure': '#937446',
                                 'Fire disturbance': '#5C5855'}
+        self.cat_label_colors = dict(self.cat_text_colors)   ## 2026-12-24 (Wen): Fig. 3b predictor names coloured by group (dark hues)
+        self.cat_text_colors = {c: 'black' for c in self.cat_text_colors}   ## 2026-12-23 (Wen): all text black
         self.feat_dic[self.name] = sum(self.cat_dic.values(), [])
-        self.labels.update({'SHR_init': 'Shrub cover (2000-2004)', 'monsoon_frac': 'Monsoon rainfall fraction',
+        self.labels.update({'SHR_init': 'Shrub cover (2000-2004)', 'monsoon_frac': 'Monsoon dependence',   ## 2026-12-24 (Wen)
                             'SM_trend': 'Soil moisture trend', 'burn_sev_high': 'High-severity burned fraction',
                             'burn_sev_share': 'High-severity share of burned area',
                             'SWE_pre_trend': 'Pre-season peak SWE trend'})
@@ -723,6 +745,7 @@ class MODIS_Terra_attribution_all(MODIS_Terra_attribution):
                 a.spines[sp].set_visible(False)
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
+            min_font(plt.gcf())   ## 2026-12-23: paper figure standard, every text >= 6 pt at 183 mm
             plt.savefig(self.outdir + f'Fig_attribution_category_{self.tag(self.name)}.png', dpi=300, bbox_inches='tight')
             plt.savefig(self.outdir + f'Fig_attribution_category_{self.tag(self.name)}.pdf', bbox_inches='tight')
         plt.close()
@@ -802,8 +825,8 @@ class MODIS_Terra_attribution_by_group(MODIS_Terra_attribution_all):
         rows = [f for fs_ in self.cat_dic.values() for f in fs_ if f in V.index]
         lab = {'TRE_init': 'Initial tree cover', 'SHR_init': 'Initial shrub cover', 'AFG_init': 'Initial annual grass cover',
                'PFG_init': 'Initial perennial grass cover', 'AI': 'Aridity index', 'elevation': 'Elevation',   ## periods in the caption
-               'monsoon_frac': 'Monsoon rainfall fraction', 'burn_frac': 'Burned fraction',
-               'burn_sev_high': 'High-severity burned fraction', 'SPEI_best_trend': 'SPEI trend at best scale',
+               'monsoon_frac': 'Monsoon dependence', 'burn_frac': 'Burned fraction',   ## 2026-12-24 (Wen): names as in the text
+               'burn_sev_high': 'High-severity burned fraction', 'SPEI_best_trend': 'SPEI trend',
                'VPD_trend': 'VPD trend', 'SPEI24_mean': 'Mean SPEI24', 'SWE_pre_trend': 'Pre-season peak SWE trend',
                'MYD_n_events': 'Multi-year drought frequency', 'MYD_max_duration': 'Maximum drought duration'}
         vmax = 25.
@@ -831,7 +854,7 @@ class MODIS_Terra_attribution_by_group(MODIS_Terra_attribution_all):
                             color='white' if v >= 15 else '#1F2933')
                 else:   ## outside the top 5: grey number, no colour
                     ax.add_patch(Rectangle((j - 0.5, i - 0.5), 1, 1, fc='#F4F5F7', ec='white', lw=2.5))
-                    ax.text(j, i, txt, ha='center', va='center', fontsize=fs - 2, color='#9AA5B1')
+                    ax.text(j, i, txt, ha='center', va='center', fontsize=fs - 2, color='black')
         cat_of = {f: c for c, fs_ in self.cat_dic.items() for f in fs_}
         for j in range(1, nc):   ## wider white gap between predictor groups
             if cat_of[rows[j]] != cat_of[rows[j - 1]]:
@@ -844,15 +867,16 @@ class MODIS_Terra_attribution_by_group(MODIS_Terra_attribution_all):
                            ha='left', rotation_mode='anchor')
         ax.xaxis.tick_top()
         for t, f in zip(ax.get_xticklabels(), rows):   ## label colour = predictor group
-            t.set_color(self.cat_text_colors.get(cat_of.get(f), '#1F2933'))
+            t.set_color(self.cat_label_colors.get(cat_of.get(f), 'black'))   ## 2026-12-24 (Wen): by group, other text black
         ax.set_yticks(range(nr))
-        ax.set_yticklabels([c.replace('\n', ' ') for c in col_lab], fontsize=fs)
+        ## 2026-12-23 (Wen): 'Annual grassland' / 'Perennial grassland' on two lines, as in Figs 2 and 4
+        ax.set_yticklabels([c.replace(' grassland', '\ngrassland') for c in col_lab], fontsize=fs, linespacing=0.95)
         ax.tick_params(length=0)
         sk = skill.set_index('group')
-        ax.text(nc - 0.35, -0.75, 'Block-CV R$^2$', ha='left', va='bottom', fontsize=fs - 3, color='#52606D')
+        ax.text(nc - 0.35, -0.75, 'Block-CV R$^2$', ha='left', va='bottom', fontsize=fs - 3, color='black')
         for i, g in enumerate(cols):
             ax.text(nc - 0.35, i, f'{sk.loc[g, "R2_block_CV"]:.2f}', ha='left', va='center', fontsize=fs - 2,
-                    color='#52606D')
+                    color='black')
         for sp in ax.spines.values():
             sp.set_visible(False)
         cax = ax.inset_axes([0.62, -0.13 if combined else -0.2, 0.38, 0.06])   ## horizontal colour bar below the right part
@@ -876,6 +900,7 @@ class MODIS_Terra_attribution_by_group(MODIS_Terra_attribution_all):
             name, paper = 'Fig_attribution_top5_by_group', 'Fig_attribution_top5.pdf'
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
+            min_font(plt.gcf())   ## 2026-12-23: paper figure standard, every text >= 6 pt at 183 mm
             plt.savefig(self.outdir + name + '.png', dpi=300, bbox_inches='tight')
             plt.savefig(self.outdir + name + '.pdf', bbox_inches='tight')
             plt.savefig(this_root + rf'coworkplayground\figures\{paper}', bbox_inches='tight')
@@ -898,10 +923,11 @@ class MODIS_Terra_attribution_by_group(MODIS_Terra_attribution_all):
             for i in range(len(cols)):
                 if x[i] >= 7:
                     ax.text(left[i] + x[i] / 2, i, f'{x[i]:.0f}', ha='center', va='center', fontsize=fs - 2,
-                            color='#2B2B2B')   ## 2026-12-20: dark numbers on the light Morandi bars
+                            color='black')   ## 2026-12-20: dark numbers on the light Morandi bars
             left += x
         ax.set_yticks(range(len(cols)))
-        ax.set_yticklabels(col_lab, fontsize=fs)
+        ## 2026-12-23 (Wen): 'Annual grassland' / 'Perennial grassland' on two lines, as in Figs 2 and 4
+        ax.set_yticklabels([c.replace(' grassland', '\ngrassland') for c in col_lab], fontsize=fs, linespacing=0.95)
         ax.invert_yaxis()
         ax.set_xlim(0, 100)
         ax.set_xlabel('Relative importance (%)', fontsize=fs - 1)
@@ -961,6 +987,7 @@ class MODIS_Terra_attribution_by_group(MODIS_Terra_attribution_all):
                   bbox_to_anchor=(0.45, -0.02))
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
+            min_font(plt.gcf())   ## 2026-12-23: paper figure standard, every text >= 6 pt at 183 mm
             plt.savefig(self.outdir + 'Fig_attribution_heatmap_by_group.png', dpi=300, bbox_inches='tight')
             plt.savefig(self.outdir + 'Fig_attribution_heatmap_by_group.pdf', bbox_inches='tight')
         plt.close()
@@ -977,10 +1004,10 @@ def main():
     ## 2026-12-20: new vegetation types (RAP 1986-1999 split) -> refresh group5, refit the pooled and per-group
     ##   models, redraw the figures
     # MODIS_Terra_attribution_all().refresh_group5()   ## (done) 2026-12-20: RAP 1986-1999 split
-    MODIS_Terra_attribution_all().backup_drivers()   ## 2026-12-20: MCD12C1 2001-2005 land cover -> rebuild the drivers
-    MODIS_Terra_attribution_all().run()
-    MODIS_Terra_attribution_by_group().run()
-    MODIS_Terra_attribution_by_group().redraw()
+    # MODIS_Terra_attribution_all().backup_drivers()   ## (done) 2026-12-20: MCD12C1 2001-2005 land cover -> rebuild the drivers
+    # MODIS_Terra_attribution_all().run()   ## (done) 2026-12-20
+    # MODIS_Terra_attribution_by_group().run()   ## (done) 2026-12-20
+    MODIS_Terra_attribution_by_group().redraw()   ## 2026-12-23: figures only (Arial, black text, >= 6 pt at 183 mm)
     pass
 
 
